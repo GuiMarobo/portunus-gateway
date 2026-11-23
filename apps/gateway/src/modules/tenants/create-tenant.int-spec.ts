@@ -9,6 +9,7 @@ const LOOPBACK = '127.0.0.1';
 const EPHEMERAL_PORT = 0;
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const ECHO_MARKER = 'echo-marker';
+const MAX_NAME_LENGTH = 200;
 const ISO_8601_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const ANY_UUID_V7: unknown = expect.stringMatching(UUID_V7);
 const ANY_ISO_8601_UTC: unknown = expect.stringMatching(ISO_8601_UTC);
@@ -60,10 +61,31 @@ describe('POST /admin/tenants', () => {
     });
   });
 
+  it('accepts a name of exactly 200 characters', async () => {
+    const name = uniqueName().padEnd(MAX_NAME_LENGTH, 'x');
+
+    const response = await createTenant({ name });
+
+    expect(response.status).toBe(201);
+  });
+
+  it('stores the name without surrounding spaces, so a padded copy is taken', async () => {
+    const name = uniqueName();
+
+    const created = await createTenant({ name: `  ${name}  ` });
+    const duplicate = await createTenant({ name });
+
+    expect(created.status).toBe(201);
+    expect(await created.json()).toMatchObject({ name });
+    expect(duplicate.status).toBe(409);
+  });
+
   it.each([
     ['name is missing', {}, 'name'],
     ['name is not a string', { name: [ECHO_MARKER] }, 'name'],
     ['name is empty', { name: '' }, 'name'],
+    ['name is only spaces', { name: '   ' }, 'name'],
+    ['name is longer than 200 characters', { name: 'a'.repeat(MAX_NAME_LENGTH + 1) }, 'name'],
     ['the body is not an object', [ECHO_MARKER], null],
   ])('answers 400 pointing at the field when %s', async (_case, body, param) => {
     const response = await createTenant(body);
