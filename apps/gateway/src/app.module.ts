@@ -1,4 +1,5 @@
 import { type DynamicModule, Module, type Type } from '@nestjs/common';
+import { APP_FILTER } from '@nestjs/core';
 import type { DestinationStream } from 'pino';
 import type { GatewayConfig } from './gateway-config';
 import { GatewayConfigModule } from './gateway-config.module';
@@ -10,6 +11,7 @@ import {
 } from './graceful-shutdown';
 import { HealthController } from './health.controller';
 import { LoggingModule } from './logging.module';
+import { OpenAiExceptionFilter } from './openai-exception.filter';
 
 @Module({
   controllers: [HealthController],
@@ -28,7 +30,11 @@ export class AppModule {
         LoggingModule.register(config, logDestination),
         ...additionalModules,
       ],
-      providers: [GracefulShutdown, { provide: EXIT_PROCESS, useValue: exitProcess }],
+      providers: [
+        GracefulShutdown,
+        { provide: EXIT_PROCESS, useValue: exitProcess },
+        { provide: APP_FILTER, useClass: OpenAiExceptionFilter },
+      ],
     };
   }
 }

@@ -25,6 +25,6 @@ describe('GET /health', () => {
     const response = await app.inject({ method: 'GET', url: '/v1/health' });
 
     expect(response.statusCode).toBe(404);
-    expect(response.json()).toMatchObject({ statusCode: 404, error: 'Not Found' });
+    expect(response.json()).toMatchObject({ error: { type: 'invalid_request_error' } });
   });
 });
