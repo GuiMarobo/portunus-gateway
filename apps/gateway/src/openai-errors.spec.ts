@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Module, Post } from '@nestjs/common';
+import { Body, Controller, Get, Module, Post, UnauthorizedException } from '@nestjs/common';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { openAiErrors } from '@portunus/common';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -10,6 +10,8 @@ const LOOPBACK = '127.0.0.1';
 const EPHEMERAL_PORT = 0;
 const ERROR_LEVEL = 50;
 const MALFORMED_JSON = '{"name": "secret-body-marker"';
+const BODY_LIMIT_BYTES = 1024 * 1024;
+const OVERSIZED_JSON = JSON.stringify('a'.repeat(BODY_LIMIT_BYTES));
 const INTERNAL_FAILURE = 'connection to storage refused: internal-detail-marker';
 
 @Controller('probe')
@@ -22,6 +24,11 @@ class ProbeController {
   @Get('failure')
   failure(): never {
     throw new Error(INTERNAL_FAILURE);
+  }
+
+  @Get('unauthorized')
+  unauthorized(): never {
+    throw new UnauthorizedException('internal-guard-detail');
   }
 
   @Post('echo')
@@ -128,4 +135,34 @@ describe('errors in the OpenAI format', () => {
     });
     expect(body).not.toContain('secret-body-marker');
   });
+
+  it.each([
+    ['a framework 401', 'GET', '/probe/unauthorized', {}, 401, 'Your request was rejected.'],
+    [
+      'an unsupported content-type',
+      'POST',
+      '/probe/echo',
+      { headers: { 'content-type': 'application/xml' }, body: '<name>x</name>' },
+      415,
+      'Unsupported content-type. Send the body as JSON with content-type application/json.',
+    ],
+    [
+      'a body above the size limit',
+      'POST',
+      '/probe/echo',
+      { headers: { 'content-type': 'application/json' }, body: OVERSIZED_JSON },
+      413,
+      'Your request body is too large.',
+    ],
+  ])(
+    'keeps the status of %s with a generic message',
+    async (_description, method, path, init: RequestInit, status, message) => {
+      const response = await fetch(`${baseUrl}${path}`, { ...init, method });
+
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual({
+        error: { message, type: 'invalid_request_error', param: null, code: null },
+      });
+    },
+  );
 });
