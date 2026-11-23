@@ -7,6 +7,7 @@ import { createApp } from './app.factory';
 import { AppModule } from './app.module';
 import { GatewayConfig } from './gateway-config';
 import { MemoryLogDestination } from './testing/memory-log-destination';
+import { testEnvironment, UNREACHABLE_DATABASE_URL } from './testing/test-environment';
 
 describe('gateway configuration', () => {
   let app: NestFastifyApplication | undefined;
@@ -26,6 +27,8 @@ describe('gateway configuration', () => {
         LOG_LEVEL: 'info',
         LOG_PRETTY: false,
         SHUTDOWN_TIMEOUT_MS: 8000,
+        DATABASE_URL: UNREACHABLE_DATABASE_URL,
+        DATABASE_POOL_MAX: 10,
       },
     ],
     [
@@ -48,6 +51,12 @@ describe('gateway configuration', () => {
     [{ PORT: '65535' }, { PORT: 65535 }],
     [{ SHUTDOWN_TIMEOUT_MS: '1' }, { SHUTDOWN_TIMEOUT_MS: 1 }],
     [{ SHUTDOWN_TIMEOUT_MS: '300000' }, { SHUTDOWN_TIMEOUT_MS: 300_000 }],
+    [{ DATABASE_POOL_MAX: '1' }, { DATABASE_POOL_MAX: 1 }],
+    [{ DATABASE_POOL_MAX: '100' }, { DATABASE_POOL_MAX: 100 }],
+    [
+      { DATABASE_URL: 'postgresql://portunus:pw@db.internal:6432/portunus' },
+      { DATABASE_URL: 'postgresql://portunus:pw@db.internal:6432/portunus' },
+    ],
     [
       { LOG_LEVEL: 'silent', LOG_PRETTY: 'true' },
       { LOG_LEVEL: 'silent', LOG_PRETTY: true },
@@ -55,7 +64,7 @@ describe('gateway configuration', () => {
   ])(
     'provides the configuration parsed from %j to the container',
     async (environment, expected) => {
-      app = await createApp(environment, new MemoryLogDestination());
+      app = await createApp(testEnvironment(environment), new MemoryLogDestination());
 
       expect(app.get(GatewayConfig)).toMatchObject(expected);
     },
@@ -64,7 +73,11 @@ describe('gateway configuration', () => {
   it('lists each invalid variable with its reason without echoing the received values', async () => {
     const error = await rejectionOf(
       createApp(
-        { NODE_ENV: 'secret-environment', PORT: 'secret-port' },
+        {
+          NODE_ENV: 'secret-environment',
+          PORT: 'secret-port',
+          DATABASE_URL: 'mysql://portunus:secret-password@db.internal/portunus',
+        },
         new MemoryLogDestination(),
       ),
     );
@@ -74,6 +87,7 @@ describe('gateway configuration', () => {
       'Invalid configuration:',
       expect.stringMatching(/^ {2}NODE_ENV → \S/),
       expect.stringMatching(/^ {2}PORT → \S/),
+      expect.stringMatching(/^ {2}DATABASE_URL → \S/),
     ]);
     expect(error.message).not.toContain('secret');
   });
@@ -94,8 +108,17 @@ describe('gateway configuration', () => {
     ['SHUTDOWN_TIMEOUT_MS', '2.5'],
     ['SHUTDOWN_TIMEOUT_MS', '1e3'],
     ['SHUTDOWN_TIMEOUT_MS', '300001'],
+    ['DATABASE_URL', undefined],
+    ['DATABASE_URL', ''],
+    ['DATABASE_URL', 'not-a-url'],
+    ['DATABASE_URL', 'mysql://portunus:pw@db.internal/portunus'],
+    ['DATABASE_POOL_MAX', '0'],
+    ['DATABASE_POOL_MAX', '101'],
+    ['DATABASE_POOL_MAX', 'abc'],
   ])('refuses to build the application when %s is %j', async (variable, value) => {
-    const error = await rejectionOf(createApp({ [variable]: value }, new MemoryLogDestination()));
+    const error = await rejectionOf(
+      createApp(testEnvironment({ [variable]: value }), new MemoryLogDestination()),
+    );
 
     expect(error).toBeInstanceOf(ConfigValidationError);
     expect(error.message).toMatch(new RegExp(`^ {2}${variable} → \\S`, 'm'));
@@ -103,7 +126,10 @@ describe('gateway configuration', () => {
 
   it('refuses pretty logs in production', async () => {
     const error = await rejectionOf(
-      createApp({ NODE_ENV: 'production', LOG_PRETTY: 'true' }, new MemoryLogDestination()),
+      createApp(
+        testEnvironment({ NODE_ENV: 'production', LOG_PRETTY: 'true' }),
+        new MemoryLogDestination(),
+      ),
     );
 
     expect(error).toBeInstanceOf(ConfigValidationError);
@@ -118,7 +144,10 @@ describe('gateway configuration', () => {
 
     @Module({
       imports: [
-        AppModule.register(new GatewayConfig({ PORT: '8080' }), new MemoryLogDestination()),
+        AppModule.register(
+          new GatewayConfig(testEnvironment({ PORT: '8080' })),
+          new MemoryLogDestination(),
+        ),
       ],
       providers: [ConfigConsumer],
     })

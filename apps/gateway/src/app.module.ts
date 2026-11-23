@@ -1,6 +1,7 @@
 import { type DynamicModule, Module, type Type } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
 import type { DestinationStream } from 'pino';
+import { DatabaseModule } from './database.module';
 import type { GatewayConfig } from './gateway-config';
 import { GatewayConfigModule } from './gateway-config.module';
 import {
@@ -11,6 +12,7 @@ import {
 } from './graceful-shutdown';
 import { HealthController } from './health.controller';
 import { LoggingModule } from './logging.module';
+import { TenantsModule } from './modules/tenants/tenants.module';
 import { OpenAiExceptionFilter } from './openai-exception.filter';
 
 @Module({
@@ -28,6 +30,8 @@ export class AppModule {
       imports: [
         GatewayConfigModule.register(config),
         LoggingModule.register(config, logDestination),
+        DatabaseModule,
+        TenantsModule,
         ...additionalModules,
       ],
       providers: [

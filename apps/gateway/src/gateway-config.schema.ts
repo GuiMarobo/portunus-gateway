@@ -15,6 +15,9 @@ const BOOLEAN_FLAGS = { true: true, false: false } as const;
 const DEFAULT_LOG_PRETTY = false;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 8_000;
 const MAX_SHUTDOWN_TIMEOUT_MS = 300_000;
+const POSTGRES_URL_PROTOCOL = /^postgres(ql)?$/;
+const DEFAULT_DATABASE_POOL_MAX = 10;
+const MAX_DATABASE_POOL_MAX = 100;
 
 const booleanFlag = z.enum(['true', 'false']).transform((flag) => BOOLEAN_FLAGS[flag]);
 
@@ -27,6 +30,10 @@ export const gatewayConfigSchema = z
     LOG_PRETTY: booleanFlag.default(DEFAULT_LOG_PRETTY),
     SHUTDOWN_TIMEOUT_MS: integerFromEnv(z.number().positive().max(MAX_SHUTDOWN_TIMEOUT_MS)).default(
       DEFAULT_SHUTDOWN_TIMEOUT_MS,
+    ),
+    DATABASE_URL: z.url({ protocol: POSTGRES_URL_PROTOCOL }),
+    DATABASE_POOL_MAX: integerFromEnv(z.number().positive().max(MAX_DATABASE_POOL_MAX)).default(
+      DEFAULT_DATABASE_POOL_MAX,
     ),
   })
   .refine((config) => !(config.NODE_ENV === 'production' && config.LOG_PRETTY), {

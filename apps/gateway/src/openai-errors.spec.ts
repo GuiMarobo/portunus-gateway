@@ -4,6 +4,7 @@ import { openAiErrors } from '@portunus/common';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from './app.factory';
 import { MemoryLogDestination } from './testing/memory-log-destination';
+import { testEnvironment } from './testing/test-environment';
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const LOOPBACK = '127.0.0.1';
@@ -46,7 +47,7 @@ describe('errors in the OpenAI format', () => {
   let baseUrl: string;
 
   beforeAll(async () => {
-    app = await createApp({ LOG_LEVEL: 'info' }, logs, [ProbeModule]);
+    app = await createApp(testEnvironment({ LOG_LEVEL: 'info' }), logs, [ProbeModule]);
     await app.listen(EPHEMERAL_PORT, LOOPBACK);
     baseUrl = await app.getUrl();
   });

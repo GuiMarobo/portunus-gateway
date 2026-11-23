@@ -7,6 +7,7 @@ import {
   type LogEntry,
   MemoryLogDestination,
 } from './testing/memory-log-destination';
+import { testEnvironment } from './testing/test-environment';
 
 const REDACTED = '[Redacted]';
 
@@ -28,7 +29,7 @@ describe('request logging', () => {
   let startupLines: string[];
 
   beforeAll(async () => {
-    app = await createApp({ LOG_LEVEL: 'trace' }, logs, [SessionModule]);
+    app = await createApp(testEnvironment({ LOG_LEVEL: 'trace' }), logs, [SessionModule]);
     startupLines = logs.lines();
   });
 
