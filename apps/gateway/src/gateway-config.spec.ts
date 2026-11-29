@@ -132,6 +132,8 @@ describe('gateway configuration', () => {
     ['ADMIN_API_KEY', ''],
     ['ADMIN_API_KEY', 'k'.repeat(MIN_ADMIN_API_KEY_LENGTH - 1)],
     ['ADMIN_API_KEY', `ptn_${'k'.repeat(MIN_ADMIN_API_KEY_LENGTH)}`],
+    ['ADMIN_API_KEY', `${'k'.repeat(MIN_ADMIN_API_KEY_LENGTH)} k`],
+    ['ADMIN_API_KEY', `${'k'.repeat(MIN_ADMIN_API_KEY_LENGTH)}\n`],
   ])('refuses to build the application when %s is %j', async (variable, value) => {
     const error = await rejectionOf(
       createApp(testEnvironment({ [variable]: value }), new MemoryLogDestination()),

@@ -15,6 +15,8 @@ const ISO_8601_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const ANY_UUID_V7: unknown = expect.stringMatching(UUID_V7);
 const ANY_ISO_8601_UTC: unknown = expect.stringMatching(ISO_8601_UTC);
 const ANY_MESSAGE: unknown = expect.any(String);
+const ADMIN_CREDENTIAL = { authorization: `Bearer ${TEST_ADMIN_API_KEY}` };
+const NO_CREDENTIAL = {};
 
 describe('POST /admin/tenants', () => {
   let database: TestDatabase | undefined;
@@ -38,11 +40,11 @@ describe('POST /admin/tenants', () => {
 
   function createTenant(
     body: unknown,
-    authorization = `Bearer ${TEST_ADMIN_API_KEY}`,
+    credentialHeaders: Record<string, string> = ADMIN_CREDENTIAL,
   ): Promise<Response> {
     return fetch(`${baseUrl}/admin/tenants`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization },
+      headers: { 'content-type': 'application/json', ...credentialHeaders },
       body: JSON.stringify(body),
     });
   }
@@ -120,7 +122,7 @@ describe('POST /admin/tenants', () => {
   });
 
   it('answers 401 in the OpenAI format without the admin credential', async () => {
-    const response = await createTenant({ name: uniqueName() }, 'Bearer ptn_not-the-admin-key');
+    const response = await createTenant({ name: uniqueName() }, NO_CREDENTIAL);
 
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({

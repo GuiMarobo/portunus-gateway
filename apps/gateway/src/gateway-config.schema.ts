@@ -20,6 +20,7 @@ const POSTGRES_URL_PROTOCOL = /^postgres(ql)?$/;
 const DEFAULT_DATABASE_POOL_MAX = 10;
 const MAX_DATABASE_POOL_MAX = 100;
 const MIN_ADMIN_API_KEY_LENGTH = 32;
+const WITHOUT_WHITESPACE = /^\S+$/;
 
 const booleanFlag = z.enum(['true', 'false']).transform((flag) => BOOLEAN_FLAGS[flag]);
 
@@ -40,6 +41,7 @@ export const gatewayConfigSchema = z
     ADMIN_API_KEY: z
       .string()
       .min(MIN_ADMIN_API_KEY_LENGTH)
+      .regex(WITHOUT_WHITESPACE, { message: 'must not contain whitespace' })
       .refine((key) => !key.startsWith(API_KEY_PREFIX), {
         message: `must not be a tenant API key (${API_KEY_PREFIX} prefix)`,
       }),
