@@ -13,6 +13,7 @@ import {
 import { HealthController } from './health.controller';
 import { LoggingModule } from './logging.module';
 import { AdminModule } from './modules/admin/admin.module';
+import { AuthModule } from './modules/auth/auth.module';
 import { TenantsModule } from './modules/tenants/tenants.module';
 import { OpenAiExceptionFilter } from './openai-exception.filter';
 
@@ -34,6 +35,7 @@ export class AppModule {
         DatabaseModule,
         AdminModule,
         TenantsModule,
+        AuthModule,
         ...additionalModules,
       ],
       providers: [

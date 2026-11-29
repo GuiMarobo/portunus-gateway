@@ -5,4 +5,5 @@ export {
   type DatabaseClientOptions,
 } from './database-client';
 export * from './schema';
-export { isUniqueViolation } from './unique-violation';
+export { isForeignKeyViolation, isUniqueViolation } from './constraint-violation';
+export { asc, eq } from 'drizzle-orm';

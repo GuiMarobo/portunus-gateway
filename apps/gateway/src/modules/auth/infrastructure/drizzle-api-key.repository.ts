@@ -1,0 +1,70 @@
+import { Injectable } from '@nestjs/common';
+import {
+  API_KEYS_TENANT_FOREIGN_KEY,
+  apiKeys,
+  asc,
+  eq,
+  isForeignKeyViolation,
+  tenants,
+} from '@portunus/database';
+import { DatabaseConnection } from '../../../database-connection';
+import type { ApiKey } from '../domain/api-key';
+import type { ApiKeyRepository, NewApiKey } from '../domain/api-key.repository';
+import { TenantNotFoundError } from '../domain/tenant-not-found.error';
+
+const API_KEY_COLUMNS = {
+  id: apiKeys.id,
+  tenantId: apiKeys.tenantId,
+  keyPrefix: apiKeys.keyPrefix,
+  name: apiKeys.name,
+  expiresAt: apiKeys.expiresAt,
+  revokedAt: apiKeys.revokedAt,
+  lastUsedAt: apiKeys.lastUsedAt,
+  createdAt: apiKeys.createdAt,
+};
+
+@Injectable()
+export class DrizzleApiKeyRepository implements ApiKeyRepository {
+  constructor(private readonly connection: DatabaseConnection) {}
+
+  async create(tenantId: string, apiKey: NewApiKey): Promise<ApiKey> {
+    try {
+      return await this.insert(tenantId, apiKey);
+    } catch (error) {
+      if (isForeignKeyViolation(error, API_KEYS_TENANT_FOREIGN_KEY)) {
+        throw new TenantNotFoundError();
+      }
+      throw error;
+    }
+  }
+
+  async listByTenant(tenantId: string): Promise<ApiKey[]> {
+    if (!(await this.tenantExists(tenantId))) {
+      throw new TenantNotFoundError();
+    }
+    return this.connection.db
+      .select(API_KEY_COLUMNS)
+      .from(apiKeys)
+      .where(eq(apiKeys.tenantId, tenantId))
+      .orderBy(asc(apiKeys.createdAt), asc(apiKeys.id));
+  }
+
+  private async tenantExists(tenantId: string): Promise<boolean> {
+    const found = await this.connection.db
+      .select({ id: tenants.id })
+      .from(tenants)
+      .where(eq(tenants.id, tenantId));
+    return found.length > 0;
+  }
+
+  private async insert(tenantId: string, apiKey: NewApiKey): Promise<ApiKey> {
+    const [created] = await this.connection.db
+      .insert(apiKeys)
+      .values({ tenantId, ...apiKey })
+      .returning(API_KEY_COLUMNS);
+    if (!created) {
+      throw new Error('api key insert returned no row');
+    }
+    return created;
+  }
+}
