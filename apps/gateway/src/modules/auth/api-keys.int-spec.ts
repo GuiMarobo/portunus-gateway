@@ -106,6 +106,16 @@ describe('/admin/tenants/:tenantId/api-keys', () => {
     },
   );
 
+  it('issues a key with no request body at all, as both fields are optional', async () => {
+    const response = await fetch(`${baseUrl}/admin/tenants/${await createTenant()}/api-keys`, {
+      method: 'POST',
+      headers: { authorization: ADMIN_HEADERS.authorization },
+    });
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ name: null, expires_at: null });
+  });
+
   it('stores the SHA-256 of the returned key and never the key itself', async () => {
     const response = await issueKey(await createTenant(), {});
     const issued = (await response.json()) as IssuedKeyBody;
