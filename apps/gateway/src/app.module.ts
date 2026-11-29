@@ -12,20 +12,32 @@ import {
 } from './graceful-shutdown';
 import { HealthController } from './health.controller';
 import { LoggingModule } from './logging.module';
+import { ModelsController } from './models.controller';
 import { AdminModule } from './modules/admin/admin.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { TenantsModule } from './modules/tenants/tenants.module';
+import type { Clock } from './modules/auth/domain/clock';
+import { SystemClock } from './modules/auth/infrastructure/system-clock';
 import { OpenAiExceptionFilter } from './openai-exception.filter';
 
+export interface AppOptions {
+  readonly additionalModules?: Type[];
+  readonly exitProcess?: ExitProcess;
+  readonly clock?: Clock;
+}
+
 @Module({
-  controllers: [HealthController],
+  controllers: [HealthController, ModelsController],
 })
 export class AppModule {
   static register(
     config: GatewayConfig,
     logDestination: DestinationStream,
-    additionalModules: Type[] = [],
-    exitProcess: ExitProcess = exitCurrentProcess,
+    {
+      additionalModules = [],
+      exitProcess = exitCurrentProcess,
+      clock = new SystemClock(),
+    }: AppOptions = {},
   ): DynamicModule {
     return {
       module: AppModule,
@@ -35,7 +47,7 @@ export class AppModule {
         DatabaseModule,
         AdminModule,
         TenantsModule,
-        AuthModule,
+        AuthModule.register(clock),
         ...additionalModules,
       ],
       providers: [

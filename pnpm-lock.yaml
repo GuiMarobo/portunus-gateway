@@ -246,6 +246,9 @@ importers:
       '@nestjs/cli':
         specifier: 11.0.14
         version: 11.0.14(@swc/core@1.16.21)(@types/node@26.6.6)(esbuild@0.28.2)(lightningcss@1.33.0)(postcss@8.5.33)(prettier@3.10.1)
+      openai:
+        specifier: 7.59.0
+        version: 7.59.0(undici@8.12.4)(zod@4.6.7)
       pino-pretty:
         specifier: 13.2.0
         version: 13.2.0

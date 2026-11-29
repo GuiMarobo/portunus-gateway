@@ -36,7 +36,9 @@ describe('request context propagation', () => {
   let app: NestFastifyApplication;
 
   beforeAll(async () => {
-    app = await createApp(testEnvironment({ LOG_LEVEL: 'info' }), logs, [ProbeModule]);
+    app = await createApp(testEnvironment({ LOG_LEVEL: 'info' }), logs, {
+      additionalModules: [ProbeModule],
+    });
   });
 
   afterAll(async () => {

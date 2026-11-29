@@ -47,7 +47,9 @@ describe('errors in the OpenAI format', () => {
   let baseUrl: string;
 
   beforeAll(async () => {
-    app = await createApp(testEnvironment({ LOG_LEVEL: 'info' }), logs, [ProbeModule]);
+    app = await createApp(testEnvironment({ LOG_LEVEL: 'info' }), logs, {
+      additionalModules: [ProbeModule],
+    });
     await app.listen(EPHEMERAL_PORT, LOOPBACK);
     baseUrl = await app.getUrl();
   });

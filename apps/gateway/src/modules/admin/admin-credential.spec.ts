@@ -31,9 +31,9 @@ describe('admin credential on /admin routes', () => {
   let app: NestFastifyApplication;
 
   beforeAll(async () => {
-    app = await createApp(testEnvironment({ LOG_LEVEL: 'silent' }), new MemoryLogDestination(), [
-      AdminProbeModule,
-    ]);
+    app = await createApp(testEnvironment({ LOG_LEVEL: 'silent' }), new MemoryLogDestination(), {
+      additionalModules: [AdminProbeModule],
+    });
   });
 
   afterAll(async () => {

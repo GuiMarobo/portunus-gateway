@@ -1,12 +1,10 @@
-import type { Type } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { RawEnvironment } from '@portunus/common';
 import { Logger } from 'nestjs-pino';
 import type { DestinationStream } from 'pino';
-import { AppModule } from './app.module';
+import { AppModule, type AppOptions } from './app.module';
 import { GatewayConfig } from './gateway-config';
-import { exitCurrentProcess, type ExitProcess } from './graceful-shutdown';
 import { resolveLogDestination } from './log-destination';
 import { REQUEST_ID_HEADER, requestIdFromHeaders } from './request-id';
 
@@ -16,13 +14,12 @@ const CLOSE_CONNECTION = 'close';
 export async function createApp(
   environment: RawEnvironment,
   logDestination: DestinationStream,
-  additionalModules: Type[] = [],
-  exitProcess: ExitProcess = exitCurrentProcess,
+  options: AppOptions = {},
 ): Promise<NestFastifyApplication> {
   const config = new GatewayConfig(environment);
   const destination = await resolveLogDestination(config, logDestination);
   const app = await NestFactory.create<NestFastifyApplication>(
-    AppModule.register(config, destination, additionalModules, exitProcess),
+    AppModule.register(config, destination, options),
     new FastifyAdapter({ logger: false, genReqId: requestIdFromHeaders }),
     { bufferLogs: true },
   );

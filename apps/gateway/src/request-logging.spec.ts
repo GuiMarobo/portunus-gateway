@@ -29,7 +29,9 @@ describe('request logging', () => {
   let startupLines: string[];
 
   beforeAll(async () => {
-    app = await createApp(testEnvironment({ LOG_LEVEL: 'trace' }), logs, [SessionModule]);
+    app = await createApp(testEnvironment({ LOG_LEVEL: 'trace' }), logs, {
+      additionalModules: [SessionModule],
+    });
     startupLines = logs.lines();
   });
 

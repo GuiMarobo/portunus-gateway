@@ -2,7 +2,7 @@ import { type CanActivate, type ExecutionContext, Injectable } from '@nestjs/com
 import { openAiErrors } from '@portunus/common';
 import type { IncomingHttpHeaders } from 'node:http';
 import { AdminCredential } from '../domain/admin-credential';
-import { bearerTokenOf } from './bearer-token';
+import { bearerTokenOf } from '../../../bearer-token';
 
 interface RoutedRequest {
   readonly headers: IncomingHttpHeaders;

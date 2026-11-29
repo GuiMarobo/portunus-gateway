@@ -9,6 +9,8 @@ import {
 } from '@portunus/database';
 import { DatabaseConnection } from '../../../database-connection';
 import type { ApiKey } from '../domain/api-key';
+import type { ApiKeyCredential } from '../domain/api-key-credential';
+import type { ApiKeyCredentialRepository } from '../domain/api-key-credential.repository';
 import type { ApiKeyRepository, NewApiKey } from '../domain/api-key.repository';
 import { TenantNotFoundError } from '../domain/tenant-not-found.error';
 
@@ -24,7 +26,7 @@ const API_KEY_COLUMNS = {
 };
 
 @Injectable()
-export class DrizzleApiKeyRepository implements ApiKeyRepository {
+export class DrizzleApiKeyRepository implements ApiKeyRepository, ApiKeyCredentialRepository {
   constructor(private readonly connection: DatabaseConnection) {}
 
   async create(tenantId: string, apiKey: NewApiKey): Promise<ApiKey> {
@@ -47,6 +49,22 @@ export class DrizzleApiKeyRepository implements ApiKeyRepository {
       .from(apiKeys)
       .where(eq(apiKeys.tenantId, tenantId))
       .orderBy(asc(apiKeys.createdAt), asc(apiKeys.id));
+  }
+
+  async findByKeyHash(keyHash: Buffer): Promise<ApiKeyCredential | undefined> {
+    const [found] = await this.connection.db
+      .select({
+        apiKeyId: apiKeys.id,
+        tenantId: apiKeys.tenantId,
+        keyPrefix: apiKeys.keyPrefix,
+        expiresAt: apiKeys.expiresAt,
+        revokedAt: apiKeys.revokedAt,
+        tenantStatus: tenants.status,
+      })
+      .from(apiKeys)
+      .innerJoin(tenants, eq(tenants.id, apiKeys.tenantId))
+      .where(eq(apiKeys.keyHash, keyHash));
+    return found;
   }
 
   private async tenantExists(tenantId: string): Promise<boolean> {

@@ -47,12 +47,10 @@ async function listeningApp(
   environment: Record<string, string>,
   exitProcess: ExitProcess = () => undefined,
 ): Promise<{ app: NestFastifyApplication; slowUrl: string }> {
-  const app = await createApp(
-    testEnvironment({ LOG_LEVEL: 'info', ...environment }),
-    logs,
-    [SlowModule],
+  const app = await createApp(testEnvironment({ LOG_LEVEL: 'info', ...environment }), logs, {
+    additionalModules: [SlowModule],
     exitProcess,
-  );
+  });
   await app.listen(EPHEMERAL_PORT, LOOPBACK_HOST);
   return { app, slowUrl: `${await app.getUrl()}/slow` };
 }
