@@ -7,7 +7,13 @@ import { createApp } from './app.factory';
 import { AppModule } from './app.module';
 import { GatewayConfig } from './gateway-config';
 import { MemoryLogDestination } from './testing/memory-log-destination';
-import { testEnvironment, UNREACHABLE_DATABASE_URL } from './testing/test-environment';
+import {
+  TEST_ADMIN_API_KEY,
+  testEnvironment,
+  UNREACHABLE_DATABASE_URL,
+} from './testing/test-environment';
+
+const MIN_ADMIN_API_KEY_LENGTH = 32;
 
 describe('gateway configuration', () => {
   let app: NestFastifyApplication | undefined;
@@ -29,6 +35,7 @@ describe('gateway configuration', () => {
         SHUTDOWN_TIMEOUT_MS: 8000,
         DATABASE_URL: UNREACHABLE_DATABASE_URL,
         DATABASE_POOL_MAX: 10,
+        ADMIN_API_KEY: TEST_ADMIN_API_KEY,
       },
     ],
     [
@@ -58,6 +65,10 @@ describe('gateway configuration', () => {
       { DATABASE_URL: 'postgresql://portunus:pw@db.internal:6432/portunus' },
     ],
     [
+      { ADMIN_API_KEY: 'k'.repeat(MIN_ADMIN_API_KEY_LENGTH) },
+      { ADMIN_API_KEY: 'k'.repeat(MIN_ADMIN_API_KEY_LENGTH) },
+    ],
+    [
       { LOG_LEVEL: 'silent', LOG_PRETTY: 'true' },
       { LOG_LEVEL: 'silent', LOG_PRETTY: true },
     ],
@@ -77,6 +88,7 @@ describe('gateway configuration', () => {
           NODE_ENV: 'secret-environment',
           PORT: 'secret-port',
           DATABASE_URL: 'mysql://portunus:secret-password@db.internal/portunus',
+          ADMIN_API_KEY: 'ptn_secret-admin-key-pasted-from-a-tenant',
         },
         new MemoryLogDestination(),
       ),
@@ -88,6 +100,7 @@ describe('gateway configuration', () => {
       expect.stringMatching(/^ {2}NODE_ENV → \S/),
       expect.stringMatching(/^ {2}PORT → \S/),
       expect.stringMatching(/^ {2}DATABASE_URL → \S/),
+      expect.stringMatching(/^ {2}ADMIN_API_KEY → \S/),
     ]);
     expect(error.message).not.toContain('secret');
   });
@@ -115,6 +128,10 @@ describe('gateway configuration', () => {
     ['DATABASE_POOL_MAX', '0'],
     ['DATABASE_POOL_MAX', '101'],
     ['DATABASE_POOL_MAX', 'abc'],
+    ['ADMIN_API_KEY', undefined],
+    ['ADMIN_API_KEY', ''],
+    ['ADMIN_API_KEY', 'k'.repeat(MIN_ADMIN_API_KEY_LENGTH - 1)],
+    ['ADMIN_API_KEY', `ptn_${'k'.repeat(MIN_ADMIN_API_KEY_LENGTH)}`],
   ])('refuses to build the application when %s is %j', async (variable, value) => {
     const error = await rejectionOf(
       createApp(testEnvironment({ [variable]: value }), new MemoryLogDestination()),

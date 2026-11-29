@@ -2,6 +2,7 @@ import { startTestDatabase, type TestDatabase } from '@portunus/database/testing
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from './app.factory';
 import { MemoryLogDestination } from './testing/memory-log-destination';
+import { TEST_ADMIN_API_KEY, testEnvironment } from './testing/test-environment';
 
 const GATEWAY_CONNECTIONS_QUERY =
   "SELECT count(*)::int AS connections FROM pg_stat_activity WHERE application_name = 'portunus-gateway'";
@@ -30,10 +31,15 @@ describe('database connection lifecycle', () => {
       throw new Error('test database did not start');
     }
     const app = await createApp(
-      { DATABASE_URL: database.url, LOG_LEVEL: 'silent' },
+      testEnvironment({ DATABASE_URL: database.url, LOG_LEVEL: 'silent' }),
       new MemoryLogDestination(),
     );
-    await app.inject({ method: 'POST', url: '/admin/tenants', payload: { name: 'lifecycle' } });
+    await app.inject({
+      method: 'POST',
+      url: '/admin/tenants',
+      headers: { authorization: `Bearer ${TEST_ADMIN_API_KEY}` },
+      payload: { name: 'lifecycle' },
+    });
     expect(await gatewayConnections()).toBeGreaterThan(0);
 
     await app.close();

@@ -4,6 +4,7 @@ import { startTestDatabase, type TestDatabase } from '@portunus/database/testing
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../app.factory';
 import { MemoryLogDestination } from '../../testing/memory-log-destination';
+import { TEST_ADMIN_API_KEY, testEnvironment } from '../../testing/test-environment';
 
 const LOOPBACK = '127.0.0.1';
 const EPHEMERAL_PORT = 0;
@@ -23,7 +24,7 @@ describe('POST /admin/tenants', () => {
   beforeAll(async () => {
     database = await startTestDatabase();
     app = await createApp(
-      { DATABASE_URL: database.url, LOG_LEVEL: 'silent' },
+      testEnvironment({ DATABASE_URL: database.url, LOG_LEVEL: 'silent' }),
       new MemoryLogDestination(),
     );
     await app.listen(EPHEMERAL_PORT, LOOPBACK);
@@ -35,10 +36,13 @@ describe('POST /admin/tenants', () => {
     await database?.stop();
   });
 
-  function createTenant(body: unknown): Promise<Response> {
+  function createTenant(
+    body: unknown,
+    authorization = `Bearer ${TEST_ADMIN_API_KEY}`,
+  ): Promise<Response> {
     return fetch(`${baseUrl}/admin/tenants`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', authorization },
       body: JSON.stringify(body),
     });
   }
@@ -111,6 +115,20 @@ describe('POST /admin/tenants', () => {
         type: 'invalid_request_error',
         param: null,
         code: 'conflict',
+      },
+    });
+  });
+
+  it('answers 401 in the OpenAI format without the admin credential', async () => {
+    const response = await createTenant({ name: uniqueName() }, 'Bearer ptn_not-the-admin-key');
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({
+      error: {
+        message: ANY_MESSAGE,
+        type: 'invalid_request_error',
+        param: null,
+        code: 'invalid_api_key',
       },
     });
   });

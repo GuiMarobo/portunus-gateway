@@ -6,6 +6,7 @@ import {
   MAX_TCP_PORT,
   MIN_TCP_PORT,
 } from './http-server.constants';
+import { API_KEY_PREFIX } from './modules/auth/domain/api-key-prefix';
 
 const NODE_ENVIRONMENTS = ['development', 'test', 'production'] as const;
 const DEFAULT_NODE_ENVIRONMENT = 'development';
@@ -18,6 +19,7 @@ const MAX_SHUTDOWN_TIMEOUT_MS = 300_000;
 const POSTGRES_URL_PROTOCOL = /^postgres(ql)?$/;
 const DEFAULT_DATABASE_POOL_MAX = 10;
 const MAX_DATABASE_POOL_MAX = 100;
+const MIN_ADMIN_API_KEY_LENGTH = 32;
 
 const booleanFlag = z.enum(['true', 'false']).transform((flag) => BOOLEAN_FLAGS[flag]);
 
@@ -35,6 +37,12 @@ export const gatewayConfigSchema = z
     DATABASE_POOL_MAX: integerFromEnv(z.number().positive().max(MAX_DATABASE_POOL_MAX)).default(
       DEFAULT_DATABASE_POOL_MAX,
     ),
+    ADMIN_API_KEY: z
+      .string()
+      .min(MIN_ADMIN_API_KEY_LENGTH)
+      .refine((key) => !key.startsWith(API_KEY_PREFIX), {
+        message: `must not be a tenant API key (${API_KEY_PREFIX} prefix)`,
+      }),
   })
   .refine((config) => !(config.NODE_ENV === 'production' && config.LOG_PRETTY), {
     path: ['LOG_PRETTY'],
