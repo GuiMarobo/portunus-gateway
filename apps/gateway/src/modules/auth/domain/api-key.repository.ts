@@ -9,7 +9,15 @@ export interface NewApiKey {
   readonly expiresAt: Date | null;
 }
 
+export interface RevokedApiKey {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly keyPrefix: string;
+  readonly keyHash: Buffer;
+}
+
 export interface ApiKeyRepository {
   create(tenantId: string, apiKey: NewApiKey): Promise<ApiKey>;
   listByTenant(tenantId: string): Promise<ApiKey[]>;
+  revoke(tenantId: string, apiKeyId: string): Promise<RevokedApiKey | undefined>;
 }

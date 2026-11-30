@@ -4,6 +4,7 @@ import { GatewayConfig } from '../../gateway-config';
 import { AuthenticateApiKeyUseCase } from './application/authenticate-api-key.use-case';
 import { IssueApiKeyUseCase } from './application/issue-api-key.use-case';
 import { ListApiKeysUseCase } from './application/list-api-keys.use-case';
+import { RevokeApiKeyUseCase } from './application/revoke-api-key.use-case';
 import {
   API_KEY_CREDENTIAL_REPOSITORY,
   type ApiKeyCredentialRepository,
@@ -44,6 +45,12 @@ export class AuthModule {
           provide: ListApiKeysUseCase,
           useFactory: (repository: ApiKeyRepository) => new ListApiKeysUseCase(repository),
           inject: [API_KEY_REPOSITORY],
+        },
+        {
+          provide: RevokeApiKeyUseCase,
+          useFactory: (repository: ApiKeyRepository, cache: AuthKeyCache) =>
+            new RevokeApiKeyUseCase(repository, cache),
+          inject: [API_KEY_REPOSITORY, AUTH_KEY_CACHE],
         },
         {
           provide: AuthenticateApiKeyUseCase,

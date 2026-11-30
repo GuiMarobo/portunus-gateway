@@ -29,6 +29,10 @@ class InMemoryApiKeys implements ApiKeyRepository {
   listByTenant(): Promise<ApiKey[]> {
     return Promise.resolve([]);
   }
+
+  revoke(): Promise<undefined> {
+    return Promise.resolve(undefined);
+  }
 }
 
 describe('IssueApiKeyUseCase', () => {

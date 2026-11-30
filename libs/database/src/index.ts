@@ -6,4 +6,4 @@ export {
 } from './database-client';
 export * from './schema';
 export { isForeignKeyViolation, isUniqueViolation } from './constraint-violation';
-export { asc, eq } from 'drizzle-orm';
+export { and, asc, eq, isNull, type SQL, sql } from 'drizzle-orm';
