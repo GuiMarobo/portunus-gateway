@@ -11,6 +11,7 @@ import {
   TEST_ADMIN_API_KEY,
   testEnvironment,
   UNREACHABLE_DATABASE_URL,
+  UNREACHABLE_REDIS_URL,
 } from './testing/test-environment';
 
 const MIN_ADMIN_API_KEY_LENGTH = 32;
@@ -35,6 +36,9 @@ describe('gateway configuration', () => {
         SHUTDOWN_TIMEOUT_MS: 8000,
         DATABASE_URL: UNREACHABLE_DATABASE_URL,
         DATABASE_POOL_MAX: 10,
+        REDIS_URL: UNREACHABLE_REDIS_URL,
+        AUTH_CACHE_TTL_SECONDS: 60,
+        AUTH_NEGATIVE_CACHE_TTL_SECONDS: 10,
         ADMIN_API_KEY: TEST_ADMIN_API_KEY,
       },
     ],
@@ -65,6 +69,14 @@ describe('gateway configuration', () => {
       { DATABASE_URL: 'postgresql://portunus:pw@db.internal:6432/portunus' },
     ],
     [
+      { REDIS_URL: 'rediss://default:pw@cache.internal:6380/2' },
+      { REDIS_URL: 'rediss://default:pw@cache.internal:6380/2' },
+    ],
+    [{ AUTH_CACHE_TTL_SECONDS: '1' }, { AUTH_CACHE_TTL_SECONDS: 1 }],
+    [{ AUTH_CACHE_TTL_SECONDS: '3600' }, { AUTH_CACHE_TTL_SECONDS: 3600 }],
+    [{ AUTH_NEGATIVE_CACHE_TTL_SECONDS: '1' }, { AUTH_NEGATIVE_CACHE_TTL_SECONDS: 1 }],
+    [{ AUTH_NEGATIVE_CACHE_TTL_SECONDS: '60' }, { AUTH_NEGATIVE_CACHE_TTL_SECONDS: 60 }],
+    [
       { ADMIN_API_KEY: 'k'.repeat(MIN_ADMIN_API_KEY_LENGTH) },
       { ADMIN_API_KEY: 'k'.repeat(MIN_ADMIN_API_KEY_LENGTH) },
     ],
@@ -88,6 +100,7 @@ describe('gateway configuration', () => {
           NODE_ENV: 'secret-environment',
           PORT: 'secret-port',
           DATABASE_URL: 'mysql://portunus:secret-password@db.internal/portunus',
+          REDIS_URL: 'memcached://default:secret-password@cache.internal:11211',
           ADMIN_API_KEY: 'ptn_secret-admin-key-pasted-from-a-tenant',
         },
         new MemoryLogDestination(),
@@ -100,6 +113,7 @@ describe('gateway configuration', () => {
       expect.stringMatching(/^ {2}NODE_ENV → \S/),
       expect.stringMatching(/^ {2}PORT → \S/),
       expect.stringMatching(/^ {2}DATABASE_URL → \S/),
+      expect.stringMatching(/^ {2}REDIS_URL → \S/),
       expect.stringMatching(/^ {2}ADMIN_API_KEY → \S/),
     ]);
     expect(error.message).not.toContain('secret');
@@ -128,6 +142,12 @@ describe('gateway configuration', () => {
     ['DATABASE_POOL_MAX', '0'],
     ['DATABASE_POOL_MAX', '101'],
     ['DATABASE_POOL_MAX', 'abc'],
+    ['REDIS_URL', undefined],
+    ['REDIS_URL', 'http://cache.internal:6379'],
+    ['AUTH_CACHE_TTL_SECONDS', '0'],
+    ['AUTH_CACHE_TTL_SECONDS', '3601'],
+    ['AUTH_NEGATIVE_CACHE_TTL_SECONDS', '0'],
+    ['AUTH_NEGATIVE_CACHE_TTL_SECONDS', '61'],
     ['ADMIN_API_KEY', undefined],
     ['ADMIN_API_KEY', ''],
     ['ADMIN_API_KEY', 'k'.repeat(MIN_ADMIN_API_KEY_LENGTH - 1)],

@@ -1,13 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Controller, Get, Module } from '@nestjs/common';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
-import { startTestDatabase, type TestDatabase } from '@portunus/database/testing';
 import OpenAI from 'openai';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../app.factory';
 import { FixedClock } from '../../testing/fixed-clock';
 import { isCompletedRequestLine, MemoryLogDestination } from '../../testing/memory-log-destination';
-import { TEST_ADMIN_API_KEY, testEnvironment } from '../../testing/test-environment';
+import { TEST_ADMIN_API_KEY } from '../../testing/test-environment';
+import {
+  startTestInfrastructure,
+  type TestInfrastructure,
+} from '../../testing/test-infrastructure';
 import type { AuthenticatedTenant } from './domain/authenticated-tenant';
 import { CurrentTenant } from './presentation/current-tenant.decorator';
 
@@ -44,7 +47,7 @@ interface IssuedKey {
 }
 
 describe('tenant api key authentication on /v1', () => {
-  let database: TestDatabase | undefined;
+  let infrastructure: TestInfrastructure | undefined;
   let app: NestFastifyApplication | undefined;
   let twoHoursLaterApp: NestFastifyApplication | undefined;
   let baseUrl: string;
@@ -52,8 +55,8 @@ describe('tenant api key authentication on /v1', () => {
   const logs = new MemoryLogDestination();
 
   beforeAll(async () => {
-    database = await startTestDatabase();
-    const environment = testEnvironment({ DATABASE_URL: database.url, LOG_LEVEL: 'info' });
+    infrastructure = await startTestInfrastructure();
+    const environment = infrastructure.environment({ LOG_LEVEL: 'info' });
     app = await createApp(environment, logs, { additionalModules: [TenantProbeModule] });
     await app.listen(EPHEMERAL_PORT, LOOPBACK);
     baseUrl = await app.getUrl();
@@ -67,14 +70,14 @@ describe('tenant api key authentication on /v1', () => {
   afterAll(async () => {
     await twoHoursLaterApp?.close();
     await app?.close();
-    await database?.stop();
+    await infrastructure?.stop();
   });
 
   async function execute(text: string, values: unknown[]): Promise<void> {
-    if (!database) {
+    if (!infrastructure) {
       throw new Error('database not started');
     }
-    await database.query(text, values);
+    await infrastructure.database.query(text, values);
   }
 
   function sdk(apiKey: string, url: string = baseUrl): OpenAI {

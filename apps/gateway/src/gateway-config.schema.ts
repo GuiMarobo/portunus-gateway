@@ -19,6 +19,11 @@ const MAX_SHUTDOWN_TIMEOUT_MS = 300_000;
 const POSTGRES_URL_PROTOCOL = /^postgres(ql)?$/;
 const DEFAULT_DATABASE_POOL_MAX = 10;
 const MAX_DATABASE_POOL_MAX = 100;
+const REDIS_URL_PROTOCOL = /^rediss?$/;
+const DEFAULT_AUTH_CACHE_TTL_SECONDS = 60;
+const MAX_AUTH_CACHE_TTL_SECONDS = 3_600;
+const DEFAULT_AUTH_NEGATIVE_CACHE_TTL_SECONDS = 10;
+const MAX_AUTH_NEGATIVE_CACHE_TTL_SECONDS = 60;
 const MIN_ADMIN_API_KEY_LENGTH = 32;
 const WITHOUT_WHITESPACE = /^\S+$/;
 
@@ -38,6 +43,13 @@ export const gatewayConfigSchema = z
     DATABASE_POOL_MAX: integerFromEnv(z.number().positive().max(MAX_DATABASE_POOL_MAX)).default(
       DEFAULT_DATABASE_POOL_MAX,
     ),
+    REDIS_URL: z.url({ protocol: REDIS_URL_PROTOCOL }),
+    AUTH_CACHE_TTL_SECONDS: integerFromEnv(
+      z.number().positive().max(MAX_AUTH_CACHE_TTL_SECONDS),
+    ).default(DEFAULT_AUTH_CACHE_TTL_SECONDS),
+    AUTH_NEGATIVE_CACHE_TTL_SECONDS: integerFromEnv(
+      z.number().positive().max(MAX_AUTH_NEGATIVE_CACHE_TTL_SECONDS),
+    ).default(DEFAULT_AUTH_NEGATIVE_CACHE_TTL_SECONDS),
     ADMIN_API_KEY: z
       .string()
       .min(MIN_ADMIN_API_KEY_LENGTH)

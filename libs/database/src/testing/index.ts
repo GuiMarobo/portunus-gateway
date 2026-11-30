@@ -1,4 +1,5 @@
 export {
+  composeImage,
   postgresUrl,
   startPostgresContainer,
   TEST_DATABASE_NAME,

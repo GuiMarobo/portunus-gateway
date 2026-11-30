@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { ApiKeyCredential } from '../domain/api-key-credential';
 import type { ApiKeyCredentialRepository } from '../domain/api-key-credential.repository';
+import type { CachedKeyLookup } from '../domain/auth-key-cache';
+import { InMemoryAuthKeyCache } from '../../../testing/in-memory-auth-key-cache';
 import { AuthenticateApiKeyUseCase } from './authenticate-api-key.use-case';
 
 const NOW = new Date('2026-11-29T12:00:00.000Z');
@@ -17,8 +19,25 @@ const VALID_CREDENTIAL: ApiKeyCredential = {
   tenantStatus: 'active',
 };
 
+const CACHE_TTLS = { positiveSeconds: 60, negativeSeconds: 10 };
+const STORED_KEY_HASH = createHash('sha256').update(STORED_KEY).digest();
+const UNKNOWN_KEY_HASH = createHash('sha256').update(UNKNOWN_KEY).digest();
+
 function sha256Hex(text: string): string {
   return createHash('sha256').update(text).digest('hex');
+}
+
+function authenticator(
+  credentials: ApiKeyCredentialRepository,
+  cache = new InMemoryAuthKeyCache(),
+): AuthenticateApiKeyUseCase {
+  return new AuthenticateApiKeyUseCase(credentials, cache, fixedClock, CACHE_TTLS);
+}
+
+async function caching(entry: CachedKeyLookup): Promise<InMemoryAuthKeyCache> {
+  const cache = new InMemoryAuthKeyCache();
+  await cache.remember(STORED_KEY_HASH, entry, CACHE_TTLS.positiveSeconds);
+  return cache;
 }
 
 function storing(credential: ApiKeyCredential): InMemoryApiKeyCredentials {
@@ -43,7 +62,7 @@ describe('AuthenticateApiKeyUseCase', () => {
     ['a Bearer token that is not an api key', 'malformed', 'Bearer sk-not-a-portunus-key'],
   ] as const)('rejects %s as %s before any lookup', async (_case, reason, authorization) => {
     const credentials = new InMemoryApiKeyCredentials();
-    const authenticate = new AuthenticateApiKeyUseCase(credentials, fixedClock);
+    const authenticate = authenticator(credentials);
 
     const result = await authenticate.execute(authorization);
 
@@ -52,24 +71,32 @@ describe('AuthenticateApiKeyUseCase', () => {
   });
 
   it('rejects a well-formed key whose hash is not stored as unknown, keeping its prefix', async () => {
-    const authenticate = new AuthenticateApiKeyUseCase(storing(VALID_CREDENTIAL), fixedClock);
+    const authenticate = authenticator(storing(VALID_CREDENTIAL));
 
     const result = await authenticate.execute(`Bearer ${UNKNOWN_KEY}`);
 
     expect(result).toEqual({ authenticated: false, reason: 'unknown', keyPrefix: 'ptn_zyxwvuts' });
   });
 
-  it('applies the validity rule with the injected clock to the stored key', async () => {
-    const expiredAtNow = storing({ ...VALID_CREDENTIAL, expiresAt: NOW });
-    const authenticate = new AuthenticateApiKeyUseCase(expiredAtNow, fixedClock);
+  it.each([
+    ['revoked', { revokedAt: new Date('2026-11-28T12:00:00.000Z') }],
+    ['expired', { expiresAt: NOW }],
+    ['tenant_suspended', { tenantStatus: 'suspended' }],
+  ] as const)(
+    'rejects a stored key that is %s by the injected clock and does not cache it',
+    async (reason, change) => {
+      const cache = new InMemoryAuthKeyCache();
+      const authenticate = authenticator(storing({ ...VALID_CREDENTIAL, ...change }), cache);
 
-    const result = await authenticate.execute(`Bearer ${STORED_KEY}`);
+      const result = await authenticate.execute(`Bearer ${STORED_KEY}`);
 
-    expect(result).toEqual({ authenticated: false, reason: 'expired', keyPrefix: 'ptn_01234567' });
-  });
+      expect(result).toEqual({ authenticated: false, reason, keyPrefix: 'ptn_01234567' });
+      expect(cache.entryFor(STORED_KEY_HASH)).toBeUndefined();
+    },
+  );
 
   it('authenticates a valid stored key as its tenant', async () => {
-    const authenticate = new AuthenticateApiKeyUseCase(storing(VALID_CREDENTIAL), fixedClock);
+    const authenticate = authenticator(storing(VALID_CREDENTIAL));
 
     const result = await authenticate.execute(`Bearer ${STORED_KEY}`);
 
@@ -82,4 +109,83 @@ describe('AuthenticateApiKeyUseCase', () => {
       },
     });
   });
+
+  it('authenticates a key cached as valid without reading the database', async () => {
+    const credentials = new InMemoryApiKeyCredentials();
+    const cache = await caching({ kind: 'known', credential: VALID_CREDENTIAL });
+
+    const result = await authenticator(credentials, cache).execute(`Bearer ${STORED_KEY}`);
+
+    expect(result).toEqual({
+      authenticated: true,
+      tenant: {
+        tenantId: '0199a000-0000-7000-8000-000000000002',
+        apiKeyId: '0199a000-0000-7000-8000-000000000001',
+        keyPrefix: 'ptn_01234567',
+      },
+    });
+    expect(credentials.lookups).toEqual([]);
+  });
+
+  it('rejects a key cached as unknown without reading the database', async () => {
+    const credentials = storing(VALID_CREDENTIAL);
+    const cache = await caching({ kind: 'unknown' });
+
+    const result = await authenticator(credentials, cache).execute(`Bearer ${STORED_KEY}`);
+
+    expect(result).toEqual({ authenticated: false, reason: 'unknown', keyPrefix: 'ptn_01234567' });
+    expect(credentials.lookups).toEqual([]);
+  });
+
+  it.each([
+    [
+      'a stored valid key as valid for the positive ttl',
+      STORED_KEY,
+      STORED_KEY_HASH,
+      { entry: { kind: 'known', credential: VALID_CREDENTIAL }, ttlSeconds: 60 },
+    ],
+    [
+      'an unknown key as unknown for the negative ttl',
+      UNKNOWN_KEY,
+      UNKNOWN_KEY_HASH,
+      { entry: { kind: 'unknown' }, ttlSeconds: 10 },
+    ],
+  ] as const)('on a cache miss remembers %s', async (_case, key, keyHash, expected) => {
+    const cache = new InMemoryAuthKeyCache();
+
+    await authenticator(storing(VALID_CREDENTIAL), cache).execute(`Bearer ${key}`);
+
+    expect(cache.entryFor(keyHash)).toEqual(expected);
+  });
+
+  it('rejects a cached key that expired after it was cached, without reading the database', async () => {
+    const credentials = storing(VALID_CREDENTIAL);
+    const oneSecondAgo = new Date(NOW.getTime() - 1_000);
+    const cache = await caching({
+      kind: 'known',
+      credential: { ...VALID_CREDENTIAL, expiresAt: oneSecondAgo },
+    });
+
+    const result = await authenticator(credentials, cache).execute(`Bearer ${STORED_KEY}`);
+
+    expect(result).toEqual({ authenticated: false, reason: 'expired', keyPrefix: 'ptn_01234567' });
+    expect(credentials.lookups).toEqual([]);
+  });
+
+  it.each([
+    ['in 30.2 s, rounded up', 31, 30_200],
+    ['in 2 h, capped by the positive ttl', 60, 2 * 60 * 60 * 1_000],
+  ])(
+    'caches a key that expires %s for %i seconds',
+    async (_case, ttlSeconds, millisecondsToExpiry) => {
+      const expiresAt = new Date(NOW.getTime() + millisecondsToExpiry);
+      const cache = new InMemoryAuthKeyCache();
+
+      await authenticator(storing({ ...VALID_CREDENTIAL, expiresAt }), cache).execute(
+        `Bearer ${STORED_KEY}`,
+      );
+
+      expect(cache.entryFor(STORED_KEY_HASH)?.ttlSeconds).toBe(ttlSeconds);
+    },
+  );
 });

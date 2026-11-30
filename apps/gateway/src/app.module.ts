@@ -19,6 +19,7 @@ import { TenantsModule } from './modules/tenants/tenants.module';
 import type { Clock } from './modules/auth/domain/clock';
 import { SystemClock } from './modules/auth/infrastructure/system-clock';
 import { OpenAiExceptionFilter } from './openai-exception.filter';
+import { RedisModule } from './redis.module';
 
 export interface AppOptions {
   readonly additionalModules?: Type[];
@@ -45,6 +46,7 @@ export class AppModule {
         GatewayConfigModule.register(config),
         LoggingModule.register(config, logDestination),
         DatabaseModule,
+        RedisModule,
         AdminModule,
         TenantsModule,
         AuthModule.register(clock),

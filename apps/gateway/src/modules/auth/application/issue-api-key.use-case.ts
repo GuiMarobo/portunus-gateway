@@ -1,6 +1,7 @@
 import type { ApiKey } from '../domain/api-key';
 import { isAcceptableExpiration } from '../domain/api-key-expiration';
 import type { ApiKeyRepository } from '../domain/api-key.repository';
+import type { AuthKeyCache } from '../domain/auth-key-cache';
 import type { Clock } from '../domain/clock';
 import { InvalidExpirationError } from '../domain/invalid-expiration.error';
 import { PlaintextApiKey } from '../domain/plaintext-api-key';
@@ -19,6 +20,7 @@ export interface IssuedApiKey {
 export class IssueApiKeyUseCase {
   constructor(
     private readonly apiKeys: ApiKeyRepository,
+    private readonly cache: AuthKeyCache,
     private readonly random: RandomSource,
     private readonly clock: Clock,
   ) {}
@@ -34,6 +36,7 @@ export class IssueApiKeyUseCase {
       name: command.name,
       expiresAt: command.expiresAt,
     });
+    await this.cache.forget(plaintext.hash());
     return { apiKey, plaintext };
   }
 }

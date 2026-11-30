@@ -1,10 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
-import { startTestDatabase, type TestDatabase } from '@portunus/database/testing';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../app.factory';
 import { MemoryLogDestination } from '../../testing/memory-log-destination';
-import { TEST_ADMIN_API_KEY, testEnvironment } from '../../testing/test-environment';
+import { TEST_ADMIN_API_KEY } from '../../testing/test-environment';
+import {
+  startTestInfrastructure,
+  type TestInfrastructure,
+} from '../../testing/test-infrastructure';
 
 const LOOPBACK = '127.0.0.1';
 const EPHEMERAL_PORT = 0;
@@ -40,21 +43,21 @@ function sha256(text: string): Buffer {
 }
 
 describe('/admin/tenants/:tenantId/api-keys', () => {
-  let database: TestDatabase | undefined;
+  let infrastructure: TestInfrastructure | undefined;
   let app: NestFastifyApplication | undefined;
   let baseUrl: string;
   const logs = new MemoryLogDestination();
 
   beforeAll(async () => {
-    database = await startTestDatabase();
-    app = await createApp(testEnvironment({ DATABASE_URL: database.url, LOG_LEVEL: 'info' }), logs);
+    infrastructure = await startTestInfrastructure();
+    app = await createApp(infrastructure.environment({ LOG_LEVEL: 'info' }), logs);
     await app.listen(EPHEMERAL_PORT, LOOPBACK);
     baseUrl = await app.getUrl();
   });
 
   afterAll(async () => {
     await app?.close();
-    await database?.stop();
+    await infrastructure?.stop();
   });
 
   async function createTenant(): Promise<string> {
@@ -79,10 +82,12 @@ describe('/admin/tenants/:tenantId/api-keys', () => {
   }
 
   function storedKeys(apiKeyId: string): Promise<ApiKeyRow[]> {
-    if (!database) {
+    if (!infrastructure) {
       throw new Error('database not started');
     }
-    return database.query<ApiKeyRow>('SELECT * FROM api_keys WHERE id = $1', [apiKeyId]);
+    return infrastructure.database.query<ApiKeyRow>('SELECT * FROM api_keys WHERE id = $1', [
+      apiKeyId,
+    ]);
   }
 
   it.each([

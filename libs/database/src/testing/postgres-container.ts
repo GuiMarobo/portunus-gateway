@@ -12,7 +12,7 @@ export const TEST_DATABASE_USER = 'portunus';
 export const TEST_DATABASE_PASSWORD = 'integration_test_only';
 export const TEST_DATABASE_NAME = 'portunus_test';
 
-function composeImage(variable: string): string {
+export function composeImage(variable: string): string {
   const image = parseEnv(readFileSync(COMPOSE_ENV_FILE, 'utf8'))[variable];
   if (!image) {
     throw new Error(`${variable} is not set in ${COMPOSE_ENV_FILE}`);
