@@ -5,8 +5,10 @@ import type { AuthKeyCache } from '../domain/auth-key-cache';
 import type { AuthenticatedTenant } from '../domain/authenticated-tenant';
 import type { AuthenticationRejectionReason } from '../domain/authentication-rejection';
 import type { Clock } from '../domain/clock';
+import type { LastUsedRecorder } from '../domain/last-used-recorder';
 import { PlaintextApiKey } from '../domain/plaintext-api-key';
 import { positiveCacheTtlSeconds } from '../domain/positive-cache-ttl';
+import type { PendingWrites } from './pending-writes';
 
 export type AuthenticationResult =
   | { readonly authenticated: true; readonly tenant: AuthenticatedTenant }
@@ -39,6 +41,8 @@ export class AuthenticateApiKeyUseCase {
     private readonly cache: AuthKeyCache,
     private readonly clock: Clock,
     private readonly ttls: AuthKeyCacheTtls,
+    private readonly lastUsed: LastUsedRecorder,
+    private readonly pendingWrites: PendingWrites,
   ) {}
 
   async execute(authorization: string | undefined): Promise<AuthenticationResult> {
@@ -59,6 +63,7 @@ export class AuthenticateApiKeyUseCase {
       return rejection(reason, credential.keyPrefix);
     }
     const { tenantId, apiKeyId, keyPrefix } = credential;
+    this.pendingWrites.track(() => this.lastUsed.record(tenantId, apiKeyId));
     return { authenticated: true, tenant: { tenantId, apiKeyId, keyPrefix } };
   }
 

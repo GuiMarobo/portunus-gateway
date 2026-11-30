@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest';
 import type { ApiKeyCredential } from '../domain/api-key-credential';
 import type { ApiKeyCredentialRepository } from '../domain/api-key-credential.repository';
 import type { CachedKeyLookup } from '../domain/auth-key-cache';
+import type { LastUsedRecorder } from '../domain/last-used-recorder';
 import { InMemoryAuthKeyCache } from '../../../testing/in-memory-auth-key-cache';
 import { AuthenticateApiKeyUseCase } from './authenticate-api-key.use-case';
+import { PendingWrites } from './pending-writes';
 
 const NOW = new Date('2026-11-29T12:00:00.000Z');
 const fixedClock = { now: () => NOW };
@@ -20,6 +22,7 @@ const VALID_CREDENTIAL: ApiKeyCredential = {
 };
 
 const CACHE_TTLS = { positiveSeconds: 60, negativeSeconds: 10 };
+const REDIS_DOWN = new Error('connect ECONNREFUSED 127.0.0.1:6379');
 const STORED_KEY_HASH = createHash('sha256').update(STORED_KEY).digest();
 const UNKNOWN_KEY_HASH = createHash('sha256').update(UNKNOWN_KEY).digest();
 
@@ -27,11 +30,38 @@ function sha256Hex(text: string): string {
   return createHash('sha256').update(text).digest('hex');
 }
 
+interface RecordedUse {
+  readonly tenantId: string;
+  readonly apiKeyId: string;
+}
+
+class RecordingLastUsed implements LastUsedRecorder {
+  readonly recorded: RecordedUse[] = [];
+
+  record(tenantId: string, apiKeyId: string): Promise<void> {
+    this.recorded.push({ tenantId, apiKeyId });
+    return Promise.resolve();
+  }
+}
+
 function authenticator(
   credentials: ApiKeyCredentialRepository,
   cache = new InMemoryAuthKeyCache(),
+  lastUsed: LastUsedRecorder = new RecordingLastUsed(),
+  pendingWrites = new PendingWrites(() => undefined),
 ): AuthenticateApiKeyUseCase {
-  return new AuthenticateApiKeyUseCase(credentials, cache, fixedClock, CACHE_TTLS);
+  return new AuthenticateApiKeyUseCase(
+    credentials,
+    cache,
+    fixedClock,
+    CACHE_TTLS,
+    lastUsed,
+    pendingWrites,
+  );
+}
+
+async function afterPendingCallbacks(): Promise<void> {
+  await new Promise(setImmediate);
 }
 
 async function caching(entry: CachedKeyLookup): Promise<InMemoryAuthKeyCache> {
@@ -186,6 +216,49 @@ describe('AuthenticateApiKeyUseCase', () => {
       );
 
       expect(cache.entryFor(STORED_KEY_HASH)?.ttlSeconds).toBe(ttlSeconds);
+    },
+  );
+
+  it.each([
+    [
+      'records the last use of a key that authenticates',
+      {},
+      [{ tenantId: VALID_CREDENTIAL.tenantId, apiKeyId: VALID_CREDENTIAL.apiKeyId }],
+    ],
+    [
+      'records nothing for a key that is rejected',
+      { revokedAt: new Date('2026-11-28T12:00:00.000Z') },
+      [],
+    ],
+  ] as const)('%s', async (_case, change, expected) => {
+    const lastUsed = new RecordingLastUsed();
+
+    await authenticator(storing({ ...VALID_CREDENTIAL, ...change }), undefined, lastUsed).execute(
+      `Bearer ${STORED_KEY}`,
+    );
+
+    expect(lastUsed.recorded).toEqual(expected);
+  });
+
+  it.each([
+    ['never finishes', () => new Promise<void>(() => undefined), []],
+    ['fails because Redis is down', () => Promise.reject(REDIS_DOWN), [REDIS_DOWN]],
+  ] as const)(
+    'authenticates without waiting for a last-use recording that %s, reporting its failure',
+    async (_case, record, expectedFailures) => {
+      const failures: unknown[] = [];
+      const authenticate = authenticator(
+        storing(VALID_CREDENTIAL),
+        undefined,
+        { record },
+        new PendingWrites((error) => failures.push(error)),
+      );
+
+      const result = await authenticate.execute(`Bearer ${STORED_KEY}`);
+      await afterPendingCallbacks();
+
+      expect(result).toMatchObject({ authenticated: true });
+      expect(failures).toEqual(expectedFailures);
     },
   );
 });
