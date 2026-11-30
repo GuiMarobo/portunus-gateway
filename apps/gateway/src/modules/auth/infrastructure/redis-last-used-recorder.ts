@@ -7,6 +7,7 @@ import type { LastUsedRecorder } from '../domain/last-used-recorder';
 
 const THROTTLE_NAMESPACE = 'auth:last-used:';
 const THROTTLE_MARKER = '1';
+const NOTHING_RELEASED = 0;
 
 function throttleKeyOf(tenantId: string, apiKeyId: string): string {
   return `${THROTTLE_NAMESPACE}${tenantId}:${apiKeyId}`;
@@ -21,23 +22,37 @@ export class RedisLastUsedRecorder implements LastUsedRecorder {
   ) {}
 
   async record(tenantId: string, apiKeyId: string): Promise<void> {
-    if (!(await this.claimWindow(tenantId, apiKeyId))) {
+    const throttleKey = throttleKeyOf(tenantId, apiKeyId);
+    if (!(await this.claimWindow(throttleKey))) {
       return;
     }
-    await this.database.db
-      .update(apiKeys)
-      .set({ lastUsedAt: sql`now()` })
-      .where(and(eq(apiKeys.id, apiKeyId), eq(apiKeys.tenantId, tenantId)));
+    try {
+      await this.writeLastUsed(tenantId, apiKeyId);
+    } catch (error) {
+      await this.releaseWindow(throttleKey);
+      throw error;
+    }
   }
 
-  private async claimWindow(tenantId: string, apiKeyId: string): Promise<boolean> {
+  private async claimWindow(throttleKey: string): Promise<boolean> {
     const claimed = await this.redis.client.set(
-      throttleKeyOf(tenantId, apiKeyId),
+      throttleKey,
       THROTTLE_MARKER,
       'EX',
       this.config.API_KEY_LAST_USED_THROTTLE_SECONDS,
       'NX',
     );
     return claimed !== null;
+  }
+
+  private async writeLastUsed(tenantId: string, apiKeyId: string): Promise<void> {
+    await this.database.db
+      .update(apiKeys)
+      .set({ lastUsedAt: sql`now()` })
+      .where(and(eq(apiKeys.id, apiKeyId), eq(apiKeys.tenantId, tenantId)));
+  }
+
+  private async releaseWindow(throttleKey: string): Promise<void> {
+    await this.redis.client.del(throttleKey).catch(() => NOTHING_RELEASED);
   }
 }
