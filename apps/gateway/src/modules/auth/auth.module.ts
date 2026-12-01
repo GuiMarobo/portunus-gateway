@@ -16,6 +16,7 @@ import { LAST_USED_RECORDER, type LastUsedRecorder } from './domain/last-used-re
 import { RANDOM_SOURCE, type RandomSource } from './domain/random-source';
 import { CryptoRandomSource } from './infrastructure/crypto-random-source';
 import { DrizzleApiKeyRepository } from './infrastructure/drizzle-api-key.repository';
+import { LoggedCacheFailures } from './infrastructure/logged-cache-failures';
 import { LoggedPendingWrites } from './infrastructure/logged-pending-writes';
 import { RedisAuthKeyCache } from './infrastructure/redis-auth-key-cache';
 import { RedisLastUsedRecorder } from './infrastructure/redis-last-used-recorder';
@@ -36,6 +37,7 @@ export class AuthModule {
         { provide: CLOCK, useValue: clock },
         { provide: LAST_USED_RECORDER, useClass: RedisLastUsedRecorder },
         LoggedPendingWrites,
+        LoggedCacheFailures,
         {
           provide: IssueApiKeyUseCase,
           useFactory: (
@@ -66,6 +68,7 @@ export class AuthModule {
             config: GatewayConfig,
             lastUsed: LastUsedRecorder,
             pendingWrites: LoggedPendingWrites,
+            cacheFailures: LoggedCacheFailures,
           ) =>
             new AuthenticateApiKeyUseCase(
               credentials,
@@ -77,6 +80,7 @@ export class AuthModule {
               },
               lastUsed,
               pendingWrites,
+              cacheFailures.report,
             ),
           inject: [
             API_KEY_CREDENTIAL_REPOSITORY,
@@ -85,6 +89,7 @@ export class AuthModule {
             GatewayConfig,
             LAST_USED_RECORDER,
             LoggedPendingWrites,
+            LoggedCacheFailures,
           ],
         },
         { provide: APP_GUARD, useClass: TenantGuard },

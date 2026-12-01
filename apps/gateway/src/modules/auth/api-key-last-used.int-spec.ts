@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../app.factory';
+import { REDIS_COMMAND_TIMEOUT_MS } from '../../redis-connection';
 import { MemoryLogDestination } from '../../testing/memory-log-destination';
 import { TEST_ADMIN_API_KEY } from '../../testing/test-environment';
 import {
@@ -10,7 +11,7 @@ import {
 } from '../../testing/test-infrastructure';
 
 const ADMIN_HEADERS = { authorization: `Bearer ${TEST_ADMIN_API_KEY}` };
-const REDIS_WRITE_PAUSE_MS = 500;
+const REDIS_WRITE_PAUSE_MS = REDIS_COMMAND_TIMEOUT_MS / 2;
 const AUTH_CACHE_TTL_SECONDS = 60;
 const WARN_LEVEL = 40;
 const REJECT_LAST_USED_WRITES = `

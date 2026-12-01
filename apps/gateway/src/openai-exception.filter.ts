@@ -7,7 +7,9 @@ import {
 } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 import { OpenAiError, openAiErrors } from '@portunus/common';
+import { isDatabaseUnavailable } from '@portunus/database';
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
+import { DEGRADED_DEPENDENCY_LOG_INTERVAL_MS, oncePerInterval } from './once-per-interval';
 
 const UNKNOWN_ROUTE_MESSAGE = 'Unknown request URL.';
 const UNREADABLE_BODY_MESSAGE =
@@ -25,13 +27,26 @@ const CLIENT_ERROR_MESSAGES: ReadonlyMap<number, string> = new Map([
 const CLIENT_ERROR_MIN_STATUS = 400;
 const SERVER_ERROR_MIN_STATUS = 500;
 const UNEXPECTED_ERROR_LOG_MESSAGE = 'unexpected error while handling request';
+const DATABASE_UNAVAILABLE_MESSAGE =
+  'The service is temporarily unavailable. Please retry your request.';
+const DATABASE_UNAVAILABLE_LOG_MESSAGE = 'database unavailable, answering 503';
 
 @Catch()
 export class OpenAiExceptionFilter implements ExceptionFilter {
+  private readonly logDatabaseUnavailable: (error: unknown) => void;
+
   constructor(
     private readonly adapterHost: HttpAdapterHost,
     @InjectPinoLogger(OpenAiExceptionFilter.name) private readonly logger: PinoLogger,
-  ) {}
+  ) {
+    this.logDatabaseUnavailable = oncePerInterval(
+      (error, skipped) => {
+        this.logger.error({ err: error, skipped }, DATABASE_UNAVAILABLE_LOG_MESSAGE);
+      },
+      DEGRADED_DEPENDENCY_LOG_INTERVAL_MS,
+      Date.now,
+    );
+  }
 
   catch(exception: unknown, host: ArgumentsHost): void {
     const error = this.toOpenAiError(exception);
@@ -45,6 +60,10 @@ export class OpenAiExceptionFilter implements ExceptionFilter {
     }
     if (isClientErrorException(exception)) {
       return clientError(exception.getStatus());
+    }
+    if (isDatabaseUnavailable(exception)) {
+      this.logDatabaseUnavailable(exception);
+      return openAiErrors.serviceUnavailable(DATABASE_UNAVAILABLE_MESSAGE);
     }
     this.logger.error({ err: exception }, UNEXPECTED_ERROR_LOG_MESSAGE);
     return openAiErrors.internal();

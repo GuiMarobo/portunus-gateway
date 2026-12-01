@@ -23,6 +23,7 @@ const VALID_CREDENTIAL: ApiKeyCredential = {
 
 const CACHE_TTLS = { positiveSeconds: 60, negativeSeconds: 10 };
 const REDIS_DOWN = new Error('connect ECONNREFUSED 127.0.0.1:6379');
+const POSTGRES_DOWN = new Error('connect ECONNREFUSED 127.0.0.1:5432');
 const STORED_KEY_HASH = createHash('sha256').update(STORED_KEY).digest();
 const UNKNOWN_KEY_HASH = createHash('sha256').update(UNKNOWN_KEY).digest();
 
@@ -49,6 +50,7 @@ function authenticator(
   cache = new InMemoryAuthKeyCache(),
   lastUsed: LastUsedRecorder = new RecordingLastUsed(),
   pendingWrites = new PendingWrites(() => undefined),
+  onCacheFailure: (error: unknown) => void = () => undefined,
 ): AuthenticateApiKeyUseCase {
   return new AuthenticateApiKeyUseCase(
     credentials,
@@ -57,6 +59,7 @@ function authenticator(
     CACHE_TTLS,
     lastUsed,
     pendingWrites,
+    onCacheFailure,
   );
 }
 
@@ -72,6 +75,22 @@ async function caching(entry: CachedKeyLookup): Promise<InMemoryAuthKeyCache> {
 
 function storing(credential: ApiKeyCredential): InMemoryApiKeyCredentials {
   return new InMemoryApiKeyCredentials(new Map([[sha256Hex(STORED_KEY), credential]]));
+}
+
+const unreachableDatabase: ApiKeyCredentialRepository = {
+  findByKeyHash: () => Promise.reject(POSTGRES_DOWN),
+};
+
+class UnreachableLookupCache extends InMemoryAuthKeyCache {
+  override lookup(): Promise<undefined> {
+    return Promise.reject(REDIS_DOWN);
+  }
+}
+
+class UnwritableCache extends InMemoryAuthKeyCache {
+  override remember(): Promise<void> {
+    return Promise.reject(REDIS_DOWN);
+  }
 }
 
 class InMemoryApiKeyCredentials implements ApiKeyCredentialRepository {
@@ -261,4 +280,52 @@ describe('AuthenticateApiKeyUseCase', () => {
       expect(failures).toEqual(expectedFailures);
     },
   );
+
+  it.each([
+    ['looking the key up', () => new UnreachableLookupCache()],
+    ['caching the key', () => new UnwritableCache()],
+  ])(
+    'with Redis failing while %s, authenticates against Postgres without caching and reports the failure',
+    async (_case, unreachableCache) => {
+      const cache = unreachableCache();
+      const failures: unknown[] = [];
+      const authenticate = authenticator(
+        storing(VALID_CREDENTIAL),
+        cache,
+        undefined,
+        undefined,
+        (error) => failures.push(error),
+      );
+
+      const result = await authenticate.execute(`Bearer ${STORED_KEY}`);
+
+      expect(result).toMatchObject({ authenticated: true });
+      expect(cache.entryFor(STORED_KEY_HASH)).toBeUndefined();
+      expect(failures).toEqual([REDIS_DOWN]);
+    },
+  );
+
+  describe('with Postgres down', () => {
+    it('authenticates a key cached as valid', async () => {
+      const cache = await caching({ kind: 'known', credential: VALID_CREDENTIAL });
+
+      const result = await authenticator(unreachableDatabase, cache).execute(
+        `Bearer ${STORED_KEY}`,
+      );
+
+      expect(result).toMatchObject({ authenticated: true });
+    });
+
+    it.each([
+      ['Redis is up', () => new InMemoryAuthKeyCache()],
+      ['Redis is down too', () => new UnreachableLookupCache()],
+    ])(
+      'fails with the database error instead of calling an uncached key unknown when %s',
+      async (_case, cache) => {
+        const authenticate = authenticator(unreachableDatabase, cache());
+
+        await expect(authenticate.execute(`Bearer ${STORED_KEY}`)).rejects.toBe(POSTGRES_DOWN);
+      },
+    );
+  });
 });

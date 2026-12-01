@@ -6,4 +6,5 @@ export {
 } from './database-client';
 export * from './schema';
 export { isForeignKeyViolation, isUniqueViolation } from './constraint-violation';
+export { isDatabaseUnavailable } from './database-unavailable';
 export { and, asc, eq, isNull, type SQL, sql } from 'drizzle-orm';

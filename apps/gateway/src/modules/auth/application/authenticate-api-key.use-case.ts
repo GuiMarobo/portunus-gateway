@@ -1,7 +1,7 @@
 import { bearerTokenOf } from '../../../bearer-token';
 import { type ApiKeyCredential, rejectionOf } from '../domain/api-key-credential';
 import type { ApiKeyCredentialRepository } from '../domain/api-key-credential.repository';
-import type { AuthKeyCache } from '../domain/auth-key-cache';
+import type { AuthKeyCache, CachedKeyLookup } from '../domain/auth-key-cache';
 import type { AuthenticatedTenant } from '../domain/authenticated-tenant';
 import type { AuthenticationRejectionReason } from '../domain/authentication-rejection';
 import type { Clock } from '../domain/clock';
@@ -35,6 +35,13 @@ export interface AuthKeyCacheTtls {
   readonly negativeSeconds: number;
 }
 
+export type CacheFailureHandler = (error: unknown) => void;
+
+type CacheLookupOutcome =
+  | { readonly outcome: 'hit'; readonly entry: CachedKeyLookup }
+  | { readonly outcome: 'miss' }
+  | { readonly outcome: 'unavailable' };
+
 export class AuthenticateApiKeyUseCase {
   constructor(
     private readonly credentials: ApiKeyCredentialRepository,
@@ -43,6 +50,7 @@ export class AuthenticateApiKeyUseCase {
     private readonly ttls: AuthKeyCacheTtls,
     private readonly lastUsed: LastUsedRecorder,
     private readonly pendingWrites: PendingWrites,
+    private readonly onCacheFailure: CacheFailureHandler,
   ) {}
 
   async execute(authorization: string | undefined): Promise<AuthenticationResult> {
@@ -68,13 +76,25 @@ export class AuthenticateApiKeyUseCase {
   }
 
   private async credentialFor(keyHash: Buffer, now: Date): Promise<ApiKeyCredential | undefined> {
-    const cached = await this.cache.lookup(keyHash);
-    if (cached !== undefined) {
-      return cached.kind === 'known' ? cached.credential : undefined;
+    const cached = await this.lookupCached(keyHash);
+    if (cached.outcome === 'hit') {
+      return cached.entry.kind === 'known' ? cached.entry.credential : undefined;
     }
     const stored = await this.credentials.findByKeyHash(keyHash);
-    await this.rememberStored(keyHash, stored, now);
+    if (cached.outcome === 'miss') {
+      await this.rememberStored(keyHash, stored, now).catch(this.onCacheFailure);
+    }
     return stored;
+  }
+
+  private async lookupCached(keyHash: Buffer): Promise<CacheLookupOutcome> {
+    try {
+      const entry = await this.cache.lookup(keyHash);
+      return entry === undefined ? { outcome: 'miss' } : { outcome: 'hit', entry };
+    } catch (error) {
+      this.onCacheFailure(error);
+      return { outcome: 'unavailable' };
+    }
   }
 
   private async rememberStored(

@@ -14,6 +14,7 @@ const MALFORMED_JSON = '{"name": "secret-body-marker"';
 const BODY_LIMIT_BYTES = 1024 * 1024;
 const OVERSIZED_JSON = JSON.stringify('a'.repeat(BODY_LIMIT_BYTES));
 const INTERNAL_FAILURE = 'connection to storage refused: internal-detail-marker';
+const DATABASE_DOWN = 'connect ECONNREFUSED 10.0.0.5:5432';
 
 @Controller('probe')
 class ProbeController {
@@ -25,6 +26,11 @@ class ProbeController {
   @Get('failure')
   failure(): never {
     throw new Error(INTERNAL_FAILURE);
+  }
+
+  @Get('database-down')
+  databaseDown(): never {
+    throw Object.assign(new Error(DATABASE_DOWN), { code: 'ECONNREFUSED' });
   }
 
   @Get('unauthorized')
@@ -111,11 +117,29 @@ describe('errors in the OpenAI format', () => {
         code: null,
       },
     });
-    const errorEntry = logs.entries().find((entry) => entry.level === ERROR_LEVEL);
+    const errorEntry = logs
+      .entries()
+      .find((entry) => entry.level === ERROR_LEVEL && entry.request_id === requestId);
     expect(errorEntry).toMatchObject({
       request_id: requestId,
       err: { message: INTERNAL_FAILURE },
     });
+  });
+
+  it('answers a database that cannot be reached with a 503 the client can retry, without the internal detail', async () => {
+    const response = await fetch(`${baseUrl}/probe/database-down`);
+    const body = await response.text();
+
+    expect(response.status).toBe(503);
+    expect(JSON.parse(body)).toEqual({
+      error: {
+        message: 'The service is temporarily unavailable. Please retry your request.',
+        type: 'server_error',
+        param: null,
+        code: 'service_unavailable',
+      },
+    });
+    expect(body).not.toContain('10.0.0.5');
   });
 
   it('answers a body Fastify cannot parse with a generic 400 that does not echo it', async () => {
