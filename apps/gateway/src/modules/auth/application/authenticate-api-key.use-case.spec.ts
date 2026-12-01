@@ -22,6 +22,7 @@ const VALID_CREDENTIAL: ApiKeyCredential = {
 };
 
 const CACHE_TTLS = { positiveSeconds: 60, negativeSeconds: 10 };
+const SETTLE_CEILING_MS = 50;
 const REDIS_DOWN = new Error('connect ECONNREFUSED 127.0.0.1:6379');
 const POSTGRES_DOWN = new Error('connect ECONNREFUSED 127.0.0.1:5432');
 const STORED_KEY_HASH = createHash('sha256').update(STORED_KEY).digest();
@@ -61,10 +62,6 @@ function authenticator(
     pendingWrites,
     onCacheFailure,
   );
-}
-
-async function afterPendingCallbacks(): Promise<void> {
-  await new Promise(setImmediate);
 }
 
 async function caching(entry: CachedKeyLookup): Promise<InMemoryAuthKeyCache> {
@@ -260,24 +257,26 @@ describe('AuthenticateApiKeyUseCase', () => {
   });
 
   it.each([
-    ['never finishes', () => new Promise<void>(() => undefined), []],
-    ['fails because Redis is down', () => Promise.reject(REDIS_DOWN), [REDIS_DOWN]],
+    ['never finishes', () => new Promise<void>(() => undefined), [], 1],
+    ['fails because Redis is down', () => Promise.reject(REDIS_DOWN), [REDIS_DOWN], 0],
   ] as const)(
     'authenticates without waiting for a last-use recording that %s, reporting its failure',
-    async (_case, record, expectedFailures) => {
+    async (_case, record, expectedFailures, expectedStillInFlight) => {
       const failures: unknown[] = [];
+      const pendingWrites = new PendingWrites((error) => failures.push(error));
       const authenticate = authenticator(
         storing(VALID_CREDENTIAL),
         undefined,
         { record },
-        new PendingWrites((error) => failures.push(error)),
+        pendingWrites,
       );
 
       const result = await authenticate.execute(`Bearer ${STORED_KEY}`);
-      await afterPendingCallbacks();
+      const stillInFlight = await pendingWrites.settle(SETTLE_CEILING_MS);
 
       expect(result).toMatchObject({ authenticated: true });
       expect(failures).toEqual(expectedFailures);
+      expect(stillInFlight).toBe(expectedStillInFlight);
     },
   );
 
