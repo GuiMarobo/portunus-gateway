@@ -111,6 +111,13 @@ describe('/admin/tenants/:tenantId/api-keys', () => {
     },
   );
 
+  it('forbids any cache from storing the response that carries the full key', async () => {
+    const response = await issueKey(await createTenant(), {});
+
+    expect(response.status).toBe(201);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
   it('issues a key with no request body at all, as both fields are optional', async () => {
     const response = await fetch(`${baseUrl}/admin/tenants/${await createTenant()}/api-keys`, {
       method: 'POST',

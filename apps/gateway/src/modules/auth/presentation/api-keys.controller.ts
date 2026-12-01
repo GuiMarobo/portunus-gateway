@@ -1,4 +1,14 @@
-import { Body, Controller, Delete, Get, HttpCode, HttpStatus, Param, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Header,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+} from '@nestjs/common';
 import { openAiErrors } from '@portunus/common';
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 import { UuidParamPipe } from '../../../uuid-param.pipe';
@@ -25,6 +35,8 @@ const API_KEY_ISSUED_MESSAGE = 'api key issued';
 const API_KEY_REVOKED_MESSAGE = 'api key revoked';
 const CACHE_INVALIDATION_FAILED_MESSAGE = 'api key cache invalidation failed';
 const UNKNOWN_ERROR_NAME = 'UnknownError';
+const CACHE_CONTROL_HEADER = 'Cache-Control';
+const NEVER_STORE = 'no-store';
 
 function errorNameOf(cause: unknown): string {
   return cause instanceof Error ? cause.name : UNKNOWN_ERROR_NAME;
@@ -56,6 +68,7 @@ export class ApiKeysController {
   ) {}
 
   @Post()
+  @Header(CACHE_CONTROL_HEADER, NEVER_STORE)
   async issue(
     @Param('tenantId', tenantIdPipe) tenantId: string,
     @Body(new ZodValidationPipe(issueApiKeyRequestSchema)) request: IssueApiKeyRequest,
