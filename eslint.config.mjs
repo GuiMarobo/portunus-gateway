@@ -12,7 +12,11 @@ const FRAMEWORK_AND_DRIVER_PACKAGES = [
   'bullmq',
 ];
 
-const CONFIGURATION_ENTRY_POINTS = ['apps/*/src/main.ts', 'libs/database/drizzle.config.ts'];
+const CONFIGURATION_ENTRY_POINTS = [
+  'apps/*/src/main.ts',
+  'apps/gateway/src/demo/ready-demo.mts',
+  'libs/database/drizzle.config.ts',
+];
 
 const OUTER_LAYERS_OF_DOMAIN = '(^|/)(application|infrastructure|presentation)(/|$)';
 const OUTER_LAYERS_OF_APPLICATION = '(^|/)(infrastructure|presentation)(/|$)';
