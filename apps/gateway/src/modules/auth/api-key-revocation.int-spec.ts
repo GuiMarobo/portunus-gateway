@@ -27,6 +27,14 @@ const API_KEY_NOT_FOUND_ERROR = {
     code: null,
   },
 };
+const TENANT_NOT_FOUND_ERROR = {
+  error: {
+    message: 'No tenant exists with this id.',
+    type: 'invalid_request_error',
+    param: null,
+    code: null,
+  },
+};
 const ADMIN_HEADERS = { authorization: `Bearer ${TEST_ADMIN_API_KEY}` };
 
 interface IssuedKey {
@@ -148,7 +156,6 @@ describe('DELETE /admin/tenants/:tenantId/api-keys/:keyId', () => {
   it.each<[string, (issued: IssuedKey, otherTenantId: string) => [string, string]]>([
     ['a key id that does not exist', ({ tenantId }) => [tenantId, UNKNOWN_ID]],
     ['a key id that is not a UUID', ({ tenantId }) => [tenantId, MALFORMED_ID]],
-    ['a tenant id that is not a UUID', ({ id }) => [MALFORMED_ID, id]],
     ["another tenant's key", ({ id }, otherTenantId) => [otherTenantId, id]],
   ])('answers the same 404 to %s, leaving the key valid', async (_case, target) => {
     const issued = await issueKey();
@@ -158,6 +165,16 @@ describe('DELETE /admin/tenants/:tenantId/api-keys/:keyId', () => {
 
     expect(response.status).toBe(NOT_FOUND);
     expect(await response.json()).toEqual(API_KEY_NOT_FOUND_ERROR);
+    expect(await listedRevokedAt(issued.tenantId, issued.id)).toBeNull();
+  });
+
+  it('answers the tenant 404, as issuing and listing do, to a tenant id that is not a UUID', async () => {
+    const issued = await issueKey();
+
+    const response = await revoke(MALFORMED_ID, issued.id);
+
+    expect(response.status).toBe(NOT_FOUND);
+    expect(await response.json()).toEqual(TENANT_NOT_FOUND_ERROR);
     expect(await listedRevokedAt(issued.tenantId, issued.id)).toBeNull();
   });
 

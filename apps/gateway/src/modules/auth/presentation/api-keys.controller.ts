@@ -84,7 +84,7 @@ export class ApiKeysController {
   @Delete(':keyId')
   @HttpCode(HttpStatus.NO_CONTENT)
   async revoke(
-    @Param('tenantId', apiKeyIdPipe) tenantId: string,
+    @Param('tenantId', tenantIdPipe) tenantId: string,
     @Param('keyId', apiKeyIdPipe) apiKeyId: string,
   ): Promise<void> {
     try {
