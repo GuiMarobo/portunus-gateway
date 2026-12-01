@@ -9,6 +9,7 @@ export type Database = NodePgDatabase<typeof schema>;
 export interface DatabaseClientOptions {
   readonly url: string;
   readonly poolMax: number;
+  readonly statementTimeoutMs: number;
   readonly applicationName: string;
   readonly onIdleClientError: (error: Error) => void;
 }
@@ -22,6 +23,7 @@ export function createDatabaseClient(options: DatabaseClientOptions): DatabaseCl
   const pool = new Pool({
     connectionString: options.url,
     max: options.poolMax,
+    statement_timeout: options.statementTimeoutMs,
     application_name: options.applicationName,
     connectionTimeoutMillis: CONNECTION_TIMEOUT_MS,
   });

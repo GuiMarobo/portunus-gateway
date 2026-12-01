@@ -19,6 +19,7 @@ const MAX_SHUTDOWN_TIMEOUT_MS = 300_000;
 const POSTGRES_URL_PROTOCOL = /^postgres(ql)?$/;
 const DEFAULT_DATABASE_POOL_MAX = 10;
 const MAX_DATABASE_POOL_MAX = 100;
+const DEFAULT_DATABASE_STATEMENT_TIMEOUT_MS = 5_000;
 const REDIS_URL_PROTOCOL = /^rediss?$/;
 const DEFAULT_AUTH_CACHE_TTL_SECONDS = 60;
 const MAX_AUTH_CACHE_TTL_SECONDS = 3_600;
@@ -44,6 +45,9 @@ export const gatewayConfigSchema = z
     DATABASE_URL: z.url({ protocol: POSTGRES_URL_PROTOCOL }),
     DATABASE_POOL_MAX: integerFromEnv(z.number().positive().max(MAX_DATABASE_POOL_MAX)).default(
       DEFAULT_DATABASE_POOL_MAX,
+    ),
+    DATABASE_STATEMENT_TIMEOUT_MS: integerFromEnv(z.number().positive()).default(
+      DEFAULT_DATABASE_STATEMENT_TIMEOUT_MS,
     ),
     REDIS_URL: z.url({ protocol: REDIS_URL_PROTOCOL }),
     AUTH_CACHE_TTL_SECONDS: integerFromEnv(

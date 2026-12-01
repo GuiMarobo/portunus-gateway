@@ -17,6 +17,7 @@ export class DatabaseConnection implements OnApplicationShutdown {
     this.client = createDatabaseClient({
       url: config.DATABASE_URL,
       poolMax: config.DATABASE_POOL_MAX,
+      statementTimeoutMs: config.DATABASE_STATEMENT_TIMEOUT_MS,
       applicationName: DATABASE_APPLICATION_NAME,
       onIdleClientError: (error) => {
         logger.error({ err: error }, IDLE_CLIENT_ERROR_MESSAGE);
