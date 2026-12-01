@@ -12,6 +12,10 @@ import {
 const ADMIN_HEADERS = { authorization: `Bearer ${TEST_ADMIN_API_KEY}` };
 const REQUESTS_DURING_OUTAGE = 5;
 const CACHE_FAILURE_MESSAGE = 'api key cache unavailable, authenticating against the database';
+const CACHE_INVALIDATION_FAILED_MESSAGE = 'api key cache invalidation failed';
+const WARN_LEVEL = 40;
+const CREATED = 201;
+const API_KEY_FORMAT = /^ptn_[0-9A-Za-z]{43}$/;
 
 interface IssuedKey {
   readonly tenantId: string;
@@ -23,20 +27,28 @@ interface Outage {
   readonly logs: MemoryLogDestination;
 }
 
-async function issueKey(app: NestFastifyApplication): Promise<IssuedKey> {
+async function createTenant(app: NestFastifyApplication): Promise<string> {
   const tenant = await app.inject({
     method: 'POST',
     url: '/admin/tenants',
     headers: ADMIN_HEADERS,
     payload: { name: `tenant-${randomUUID()}` },
   });
-  const { id: tenantId } = tenant.json<{ id: string }>();
-  const issued = await app.inject({
+  return tenant.json<{ id: string }>().id;
+}
+
+function requestKey(app: NestFastifyApplication, tenantId: string) {
+  return app.inject({
     method: 'POST',
     url: `/admin/tenants/${tenantId}/api-keys`,
     headers: ADMIN_HEADERS,
     payload: {},
   });
+}
+
+async function issueKey(app: NestFastifyApplication): Promise<IssuedKey> {
+  const tenantId = await createTenant(app);
+  const issued = await requestKey(app, tenantId);
   return { tenantId, key: issued.json<{ key: string }>().key };
 }
 
@@ -84,6 +96,27 @@ describe('with Redis down', () => {
     expect(
       outage.logs.entries().filter((entry) => entry.msg === CACHE_FAILURE_MESSAGE),
     ).toHaveLength(1);
+  });
+
+  it('still issues a key, answering 201 with it, and warns that the cache was not invalidated', async () => {
+    if (!outage) {
+      throw new Error('test infrastructure did not start');
+    }
+    const tenantId = await createTenant(outage.app);
+
+    const response = await requestKey(outage.app, tenantId);
+    const issued = response.json<{ id: string; key: string }>();
+
+    expect(response.statusCode).toBe(CREATED);
+    expect(issued.key).toMatch(API_KEY_FORMAT);
+    expect(outage.logs.entries()).toContainEqual(
+      expect.objectContaining({
+        level: WARN_LEVEL,
+        msg: CACHE_INVALIDATION_FAILED_MESSAGE,
+        tenant_id: tenantId,
+        api_key_id: issued.id,
+      }),
+    );
   });
 });
 

@@ -11,6 +11,13 @@ const NOW = new Date('2026-11-29T12:00:00.000Z');
 const fixedClock = { now: () => NOW };
 const TENANT_ID = '0199a000-0000-7000-8000-000000000002';
 const repeatedBytes: RandomSource = { bytes: (size) => new Uint8Array(size).fill(7) };
+const REDIS_DOWN = new Error('connect ECONNREFUSED 127.0.0.1:6379');
+
+class UnforgettingCache extends InMemoryAuthKeyCache {
+  override forget(): Promise<void> {
+    return Promise.reject(REDIS_DOWN);
+  }
+}
 
 class InMemoryApiKeys implements ApiKeyRepository {
   create(tenantId: string, apiKey: NewApiKey): Promise<ApiKey> {
@@ -47,5 +54,24 @@ describe('IssueApiKeyUseCase', () => {
 
     expect(issued.plaintext.value).toBe(keyToBeIssued);
     expect(cache.entryFor(keyHash)).toBeUndefined();
+  });
+
+  it('still hands out the stored key when the auth cache cannot forget it, reporting why', async () => {
+    const keyToBeIssued = PlaintextApiKey.generate(repeatedBytes).value;
+    const issue = new IssueApiKeyUseCase(
+      new InMemoryApiKeys(),
+      new UnforgettingCache(),
+      repeatedBytes,
+      fixedClock,
+    );
+
+    const issued = await issue.execute(TENANT_ID, { name: null, expiresAt: null });
+
+    expect(issued).toMatchObject({
+      apiKey: { tenantId: TENANT_ID },
+      cacheForgotten: false,
+      cause: REDIS_DOWN,
+    });
+    expect(issued.plaintext.value).toBe(keyToBeIssued);
   });
 });

@@ -6,6 +6,7 @@ import { ZodValidationPipe } from '../../../zod-validation.pipe';
 import { type IssuedApiKey, IssueApiKeyUseCase } from '../application/issue-api-key.use-case';
 import { ListApiKeysUseCase } from '../application/list-api-keys.use-case';
 import { type ApiKeyRevocation, RevokeApiKeyUseCase } from '../application/revoke-api-key.use-case';
+import type { ApiKey } from '../domain/api-key';
 import { ApiKeyNotFoundError } from '../domain/api-key-not-found.error';
 import { InvalidExpirationError } from '../domain/invalid-expiration.error';
 import { TenantNotFoundError } from '../domain/tenant-not-found.error';
@@ -100,21 +101,25 @@ export class ApiKeysController {
       API_KEY_REVOKED_MESSAGE,
     );
     if (!revocation.cacheForgotten) {
-      this.logger.warn(
-        {
-          tenant_id: apiKey.tenantId,
-          api_key_id: apiKey.id,
-          error_name: errorNameOf(revocation.cause),
-        },
-        CACHE_INVALIDATION_FAILED_MESSAGE,
-      );
+      this.warnCacheNotInvalidated(apiKey, revocation.cause);
     }
   }
 
-  private logIssued({ apiKey }: IssuedApiKey): void {
+  private logIssued(issued: IssuedApiKey): void {
+    const { apiKey } = issued;
     this.logger.info(
       { tenant_id: apiKey.tenantId, api_key_id: apiKey.id, key_prefix: apiKey.keyPrefix },
       API_KEY_ISSUED_MESSAGE,
+    );
+    if (!issued.cacheForgotten) {
+      this.warnCacheNotInvalidated(apiKey, issued.cause);
+    }
+  }
+
+  private warnCacheNotInvalidated(apiKey: Pick<ApiKey, 'tenantId' | 'id'>, cause: unknown): void {
+    this.logger.warn(
+      { tenant_id: apiKey.tenantId, api_key_id: apiKey.id, error_name: errorNameOf(cause) },
+      CACHE_INVALIDATION_FAILED_MESSAGE,
     );
   }
 }

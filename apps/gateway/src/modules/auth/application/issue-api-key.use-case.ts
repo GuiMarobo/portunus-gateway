@@ -12,10 +12,14 @@ export interface IssueApiKeyCommand {
   readonly expiresAt: Date | null;
 }
 
-export interface IssuedApiKey {
-  readonly apiKey: ApiKey;
-  readonly plaintext: PlaintextApiKey;
-}
+export type IssuedApiKey =
+  | { readonly apiKey: ApiKey; readonly plaintext: PlaintextApiKey; readonly cacheForgotten: true }
+  | {
+      readonly apiKey: ApiKey;
+      readonly plaintext: PlaintextApiKey;
+      readonly cacheForgotten: false;
+      readonly cause: unknown;
+    };
 
 export class IssueApiKeyUseCase {
   constructor(
@@ -36,7 +40,11 @@ export class IssueApiKeyUseCase {
       name: command.name,
       expiresAt: command.expiresAt,
     });
-    await this.cache.forget(plaintext.hash());
-    return { apiKey, plaintext };
+    try {
+      await this.cache.forget(plaintext.hash());
+      return { apiKey, plaintext, cacheForgotten: true };
+    } catch (cause) {
+      return { apiKey, plaintext, cacheForgotten: false, cause };
+    }
   }
 }
