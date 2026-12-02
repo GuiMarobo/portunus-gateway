@@ -11,10 +11,10 @@ import {
 } from './domain/api-key-credential.repository';
 import { API_KEY_REPOSITORY, type ApiKeyRepository } from './domain/api-key.repository';
 import { AUTH_KEY_CACHE, type AuthKeyCache } from './domain/auth-key-cache';
-import { CLOCK, type Clock } from './domain/clock';
+import { CLOCK, type Clock } from '../../shared/domain/clock';
 import { LAST_USED_RECORDER, type LastUsedRecorder } from './domain/last-used-recorder';
-import { RANDOM_SOURCE, type RandomSource } from './domain/random-source';
-import { CryptoRandomSource } from './infrastructure/crypto-random-source';
+import { RANDOM_SOURCE, type RandomSource } from '../../shared/domain/random-source';
+import { CryptoRandomSource } from '../../shared/infrastructure/crypto-random-source';
 import { DrizzleApiKeyRepository } from './infrastructure/drizzle-api-key.repository';
 import { LoggedCacheFailures } from './infrastructure/logged-cache-failures';
 import { LoggedPendingWrites } from './infrastructure/logged-pending-writes';

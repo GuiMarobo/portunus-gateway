@@ -2,10 +2,10 @@ import type { ApiKey } from '../domain/api-key';
 import { isAcceptableExpiration } from '../domain/api-key-expiration';
 import type { ApiKeyRepository } from '../domain/api-key.repository';
 import type { AuthKeyCache } from '../domain/auth-key-cache';
-import type { Clock } from '../domain/clock';
+import type { Clock } from '../../../shared/domain/clock';
 import { InvalidExpirationError } from '../domain/invalid-expiration.error';
 import { PlaintextApiKey } from '../domain/plaintext-api-key';
-import type { RandomSource } from '../domain/random-source';
+import type { RandomSource } from '../../../shared/domain/random-source';
 
 export interface IssueApiKeyCommand {
   readonly name: string | null;

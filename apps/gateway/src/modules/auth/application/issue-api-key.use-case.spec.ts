@@ -4,7 +4,7 @@ import { InMemoryAuthKeyCache } from '../../../testing/in-memory-auth-key-cache'
 import type { ApiKey } from '../domain/api-key';
 import type { ApiKeyRepository, NewApiKey } from '../domain/api-key.repository';
 import { PlaintextApiKey } from '../domain/plaintext-api-key';
-import type { RandomSource } from '../domain/random-source';
+import type { RandomSource } from '../../../shared/domain/random-source';
 import { IssueApiKeyUseCase } from './issue-api-key.use-case';
 
 const NOW = new Date('2026-11-29T12:00:00.000Z');

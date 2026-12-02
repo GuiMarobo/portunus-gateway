@@ -16,8 +16,8 @@ import { ModelsController } from './models.controller';
 import { AdminModule } from './modules/admin/admin.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { TenantsModule } from './modules/tenants/tenants.module';
-import type { Clock } from './modules/auth/domain/clock';
-import { SystemClock } from './modules/auth/infrastructure/system-clock';
+import type { Clock } from './shared/domain/clock';
+import { SystemClock } from './shared/infrastructure/system-clock';
 import { OpenAiExceptionFilter } from './openai-exception.filter';
 import { RedisModule } from './redis.module';
 

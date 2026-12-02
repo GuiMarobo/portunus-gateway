@@ -4,7 +4,7 @@ import type { ApiKeyCredentialRepository } from '../domain/api-key-credential.re
 import type { AuthKeyCache, CachedKeyLookup } from '../domain/auth-key-cache';
 import type { AuthenticatedTenant } from '../domain/authenticated-tenant';
 import type { AuthenticationRejectionReason } from '../domain/authentication-rejection';
-import type { Clock } from '../domain/clock';
+import type { Clock } from '../../../shared/domain/clock';
 import type { LastUsedRecorder } from '../domain/last-used-recorder';
 import { PlaintextApiKey } from '../domain/plaintext-api-key';
 import { positiveCacheTtlSeconds } from '../domain/positive-cache-ttl';
