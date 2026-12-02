@@ -1,7 +1,7 @@
-import { OpenAiError, type OpenAiErrorBody } from '@portunus/common';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { ZodValidationPipe, withOpenAiCode } from './zod-validation.pipe';
+import { rejectionOf } from './testing/pipe-rejection';
+import { withOpenAiCode } from './zod-validation.pipe';
 
 const VALUE_MARKER = 'secret-value-marker';
 
@@ -9,18 +9,6 @@ const chatLikeSchema = z.strictObject({
   model: z.string(),
   messages: z.array(z.strictObject({ role: z.string(), content: z.string() })),
 });
-
-function rejectionOf(schema: z.ZodType, body: unknown): { status: number; body: OpenAiErrorBody } {
-  try {
-    new ZodValidationPipe(schema).transform(body);
-  } catch (error) {
-    if (error instanceof OpenAiError) {
-      return { status: error.status, body: error.body };
-    }
-    throw error;
-  }
-  throw new Error('expected the pipe to reject the body');
-}
 
 describe('ZodValidationPipe', () => {
   it.each([

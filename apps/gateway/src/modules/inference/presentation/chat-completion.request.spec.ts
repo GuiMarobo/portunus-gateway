@@ -1,0 +1,162 @@
+import { describe, expect, it } from 'vitest';
+import { rejectionOf } from '../../../testing/pipe-rejection';
+import { ZodValidationPipe } from '../../../zod-validation.pipe';
+import { chatCompletionRequestSchema } from './chat-completion.request';
+
+const userMessage = { role: 'user', content: 'Hi' };
+
+const minimalRequest = { model: 'gpt-4o-mini', messages: [userMessage] };
+
+const fullRequest = {
+  model: 'gpt-4o-mini',
+  messages: [
+    { role: 'system', content: 'Be brief.' },
+    { role: 'developer', content: 'Answer in English.', name: 'policy' },
+    { role: 'user', content: 'Hi', name: 'alice' },
+    { role: 'assistant', content: '' },
+  ],
+  stream: false,
+  temperature: 0.7,
+  top_p: 0.9,
+  max_tokens: 256,
+  stop: ['\n\n', 'END'],
+  presence_penalty: 0.5,
+  frequency_penalty: -0.5,
+  user: 'end-user-42',
+};
+
+function accepted(body: unknown): unknown {
+  return new ZodValidationPipe(chatCompletionRequestSchema).transform(body);
+}
+
+function expectRejection(body: unknown, param: string, code: string | null): void {
+  const rejection = rejectionOf(chatCompletionRequestSchema, body);
+
+  expect(rejection.status).toBe(400);
+  expect(rejection.body).toMatchObject({ type: 'invalid_request_error', param, code });
+}
+
+function withMessages(...messages: unknown[]): Record<string, unknown> {
+  return { ...minimalRequest, messages };
+}
+
+function withField(field: string, value: unknown): Record<string, unknown> {
+  return { ...minimalRequest, [field]: value };
+}
+
+function withoutField(field: string): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(minimalRequest).filter(([key]) => key !== field));
+}
+
+describe('chat completion request schema', () => {
+  it.each([
+    ['a minimal request', minimalRequest],
+    ['a request with every supported field', fullRequest],
+  ])('accepts %s as it came', (_description, body) => {
+    expect(accepted(body)).toEqual(body);
+  });
+
+  it.each([
+    ['model is missing', withoutField('model'), 'model'],
+    ['model is empty', withField('model', ''), 'model'],
+    ['messages is missing', withoutField('messages'), 'messages'],
+    ['messages is empty', withField('messages', []), 'messages'],
+    ['messages is not an array', withField('messages', 'Hi'), 'messages'],
+  ])('rejects a request where %s', (_description, body, param) => {
+    expectRejection(body, param, null);
+  });
+
+  it.each([
+    [
+      'an unsupported role',
+      withMessages(userMessage, { role: 'robot', content: 'Hi' }),
+      'messages.1.role',
+      null,
+    ],
+    [
+      'the tool role',
+      withMessages({ role: 'tool', content: '42', tool_call_id: 'call_1' }),
+      'messages.0.role',
+      null,
+    ],
+    ['no content', withMessages({ role: 'user' }), 'messages.0.content', null],
+    ['numeric content', withMessages({ role: 'user', content: 42 }), 'messages.0.content', null],
+    [
+      'content as an array of parts',
+      withMessages({ role: 'user', content: [{ type: 'text', text: 'Hi' }] }),
+      'messages.0.content',
+      null,
+    ],
+    ['a non-text name', withMessages({ ...userMessage, name: 7 }), 'messages.0.name', null],
+    [
+      'tool calls',
+      withMessages({
+        role: 'assistant',
+        content: '',
+        tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'f', arguments: '{}' } }],
+      }),
+      'messages.0.tool_calls',
+      'unknown_parameter',
+    ],
+  ])('rejects a message with %s', (_description, body, param, code) => {
+    expectRejection(body, param, code);
+  });
+
+  it.each([
+    ['n', withField('n', 2)],
+    ['tools', withField('tools', [])],
+    ['temprature', withField('temprature', 0.5)],
+  ])('rejects the unknown top-level field %s with unknown_parameter', (field, body) => {
+    expectRejection(body, field, 'unknown_parameter');
+  });
+
+  it.each([
+    ['streaming is requested', true, 'unsupported_parameter'],
+    ['stream is not a boolean', 'true', null],
+  ])('rejects stream when %s', (_description, stream, code) => {
+    expectRejection(withField('stream', stream), 'stream', code);
+  });
+
+  it.each([
+    ['temperature', '1'],
+    ['temperature', -0.0001],
+    ['temperature', 2.0001],
+    ['top_p', '0.5'],
+    ['top_p', -0.0001],
+    ['top_p', 1.0001],
+    ['presence_penalty', '0'],
+    ['presence_penalty', -2.0001],
+    ['presence_penalty', 2.0001],
+    ['frequency_penalty', '0'],
+    ['frequency_penalty', -2.0001],
+    ['frequency_penalty', 2.0001],
+    ['max_tokens', '10'],
+    ['max_tokens', 0],
+    ['max_tokens', 1.5],
+    ['stop', 5],
+    ['stop', [1]],
+    ['stop', []],
+    ['stop', ['a', 'b', 'c', 'd', 'e']],
+    ['user', 42],
+  ])('rejects %s = %j', (field, value) => {
+    expectRejection(withField(field, value), field, null);
+  });
+
+  it.each([
+    ['temperature', 0],
+    ['temperature', 2],
+    ['top_p', 0],
+    ['top_p', 1],
+    ['presence_penalty', -2],
+    ['presence_penalty', 2],
+    ['frequency_penalty', -2],
+    ['frequency_penalty', 2],
+    ['max_tokens', 1],
+    ['stop', 'END'],
+    ['stop', ['a', 'b', 'c', 'd']],
+  ])('accepts %s = %j', (field, value) => {
+    const body = withField(field, value);
+
+    expect(accepted(body)).toEqual(body);
+  });
+});
