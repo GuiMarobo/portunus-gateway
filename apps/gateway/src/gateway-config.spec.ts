@@ -7,6 +7,14 @@ import { createApp } from './app.factory';
 import { AppModule } from './app.module';
 import { GatewayConfig } from './gateway-config';
 import { MemoryLogDestination } from './testing/memory-log-destination';
+import {
+  TEST_ADMIN_API_KEY,
+  testEnvironment,
+  UNREACHABLE_DATABASE_URL,
+  UNREACHABLE_REDIS_URL,
+} from './testing/test-environment';
+
+const MIN_ADMIN_API_KEY_LENGTH = 32;
 
 describe('gateway configuration', () => {
   let app: NestFastifyApplication | undefined;
@@ -26,6 +34,14 @@ describe('gateway configuration', () => {
         LOG_LEVEL: 'info',
         LOG_PRETTY: false,
         SHUTDOWN_TIMEOUT_MS: 8000,
+        DATABASE_URL: UNREACHABLE_DATABASE_URL,
+        DATABASE_POOL_MAX: 10,
+        DATABASE_STATEMENT_TIMEOUT_MS: 5000,
+        REDIS_URL: UNREACHABLE_REDIS_URL,
+        AUTH_CACHE_TTL_SECONDS: 60,
+        AUTH_NEGATIVE_CACHE_TTL_SECONDS: 10,
+        API_KEY_LAST_USED_THROTTLE_SECONDS: 60,
+        ADMIN_API_KEY: TEST_ADMIN_API_KEY,
       },
     ],
     [
@@ -48,6 +64,27 @@ describe('gateway configuration', () => {
     [{ PORT: '65535' }, { PORT: 65535 }],
     [{ SHUTDOWN_TIMEOUT_MS: '1' }, { SHUTDOWN_TIMEOUT_MS: 1 }],
     [{ SHUTDOWN_TIMEOUT_MS: '300000' }, { SHUTDOWN_TIMEOUT_MS: 300_000 }],
+    [{ DATABASE_POOL_MAX: '1' }, { DATABASE_POOL_MAX: 1 }],
+    [{ DATABASE_POOL_MAX: '100' }, { DATABASE_POOL_MAX: 100 }],
+    [{ DATABASE_STATEMENT_TIMEOUT_MS: '1' }, { DATABASE_STATEMENT_TIMEOUT_MS: 1 }],
+    [
+      { DATABASE_URL: 'postgresql://portunus:pw@db.internal:6432/portunus' },
+      { DATABASE_URL: 'postgresql://portunus:pw@db.internal:6432/portunus' },
+    ],
+    [
+      { REDIS_URL: 'rediss://default:pw@cache.internal:6380/2' },
+      { REDIS_URL: 'rediss://default:pw@cache.internal:6380/2' },
+    ],
+    [{ AUTH_CACHE_TTL_SECONDS: '1' }, { AUTH_CACHE_TTL_SECONDS: 1 }],
+    [{ AUTH_CACHE_TTL_SECONDS: '3600' }, { AUTH_CACHE_TTL_SECONDS: 3600 }],
+    [{ AUTH_NEGATIVE_CACHE_TTL_SECONDS: '1' }, { AUTH_NEGATIVE_CACHE_TTL_SECONDS: 1 }],
+    [{ AUTH_NEGATIVE_CACHE_TTL_SECONDS: '60' }, { AUTH_NEGATIVE_CACHE_TTL_SECONDS: 60 }],
+    [{ API_KEY_LAST_USED_THROTTLE_SECONDS: '1' }, { API_KEY_LAST_USED_THROTTLE_SECONDS: 1 }],
+    [{ API_KEY_LAST_USED_THROTTLE_SECONDS: '3600' }, { API_KEY_LAST_USED_THROTTLE_SECONDS: 3600 }],
+    [
+      { ADMIN_API_KEY: 'k'.repeat(MIN_ADMIN_API_KEY_LENGTH) },
+      { ADMIN_API_KEY: 'k'.repeat(MIN_ADMIN_API_KEY_LENGTH) },
+    ],
     [
       { LOG_LEVEL: 'silent', LOG_PRETTY: 'true' },
       { LOG_LEVEL: 'silent', LOG_PRETTY: true },
@@ -55,7 +92,7 @@ describe('gateway configuration', () => {
   ])(
     'provides the configuration parsed from %j to the container',
     async (environment, expected) => {
-      app = await createApp(environment, new MemoryLogDestination());
+      app = await createApp(testEnvironment(environment), new MemoryLogDestination());
 
       expect(app.get(GatewayConfig)).toMatchObject(expected);
     },
@@ -64,7 +101,13 @@ describe('gateway configuration', () => {
   it('lists each invalid variable with its reason without echoing the received values', async () => {
     const error = await rejectionOf(
       createApp(
-        { NODE_ENV: 'secret-environment', PORT: 'secret-port' },
+        {
+          NODE_ENV: 'secret-environment',
+          PORT: 'secret-port',
+          DATABASE_URL: 'mysql://portunus:secret-password@db.internal/portunus',
+          REDIS_URL: 'memcached://default:secret-password@cache.internal:11211',
+          ADMIN_API_KEY: 'ptn_secret-admin-key-pasted-from-a-tenant',
+        },
         new MemoryLogDestination(),
       ),
     );
@@ -74,6 +117,9 @@ describe('gateway configuration', () => {
       'Invalid configuration:',
       expect.stringMatching(/^ {2}NODE_ENV → \S/),
       expect.stringMatching(/^ {2}PORT → \S/),
+      expect.stringMatching(/^ {2}DATABASE_URL → \S/),
+      expect.stringMatching(/^ {2}REDIS_URL → \S/),
+      expect.stringMatching(/^ {2}ADMIN_API_KEY → \S/),
     ]);
     expect(error.message).not.toContain('secret');
   });
@@ -94,8 +140,34 @@ describe('gateway configuration', () => {
     ['SHUTDOWN_TIMEOUT_MS', '2.5'],
     ['SHUTDOWN_TIMEOUT_MS', '1e3'],
     ['SHUTDOWN_TIMEOUT_MS', '300001'],
+    ['DATABASE_URL', undefined],
+    ['DATABASE_URL', ''],
+    ['DATABASE_URL', 'not-a-url'],
+    ['DATABASE_URL', 'mysql://portunus:pw@db.internal/portunus'],
+    ['DATABASE_POOL_MAX', '0'],
+    ['DATABASE_POOL_MAX', '101'],
+    ['DATABASE_POOL_MAX', 'abc'],
+    ['DATABASE_STATEMENT_TIMEOUT_MS', '0'],
+    ['DATABASE_STATEMENT_TIMEOUT_MS', 'abc'],
+    ['DATABASE_STATEMENT_TIMEOUT_MS', '2.5'],
+    ['REDIS_URL', undefined],
+    ['REDIS_URL', 'http://cache.internal:6379'],
+    ['AUTH_CACHE_TTL_SECONDS', '0'],
+    ['AUTH_CACHE_TTL_SECONDS', '3601'],
+    ['AUTH_NEGATIVE_CACHE_TTL_SECONDS', '0'],
+    ['AUTH_NEGATIVE_CACHE_TTL_SECONDS', '61'],
+    ['API_KEY_LAST_USED_THROTTLE_SECONDS', '0'],
+    ['API_KEY_LAST_USED_THROTTLE_SECONDS', '3601'],
+    ['ADMIN_API_KEY', undefined],
+    ['ADMIN_API_KEY', ''],
+    ['ADMIN_API_KEY', 'k'.repeat(MIN_ADMIN_API_KEY_LENGTH - 1)],
+    ['ADMIN_API_KEY', `ptn_${'k'.repeat(MIN_ADMIN_API_KEY_LENGTH)}`],
+    ['ADMIN_API_KEY', `${'k'.repeat(MIN_ADMIN_API_KEY_LENGTH)} k`],
+    ['ADMIN_API_KEY', `${'k'.repeat(MIN_ADMIN_API_KEY_LENGTH)}\n`],
   ])('refuses to build the application when %s is %j', async (variable, value) => {
-    const error = await rejectionOf(createApp({ [variable]: value }, new MemoryLogDestination()));
+    const error = await rejectionOf(
+      createApp(testEnvironment({ [variable]: value }), new MemoryLogDestination()),
+    );
 
     expect(error).toBeInstanceOf(ConfigValidationError);
     expect(error.message).toMatch(new RegExp(`^ {2}${variable} → \\S`, 'm'));
@@ -103,7 +175,10 @@ describe('gateway configuration', () => {
 
   it('refuses pretty logs in production', async () => {
     const error = await rejectionOf(
-      createApp({ NODE_ENV: 'production', LOG_PRETTY: 'true' }, new MemoryLogDestination()),
+      createApp(
+        testEnvironment({ NODE_ENV: 'production', LOG_PRETTY: 'true' }),
+        new MemoryLogDestination(),
+      ),
     );
 
     expect(error).toBeInstanceOf(ConfigValidationError);
@@ -118,7 +193,10 @@ describe('gateway configuration', () => {
 
     @Module({
       imports: [
-        AppModule.register(new GatewayConfig({ PORT: '8080' }), new MemoryLogDestination()),
+        AppModule.register(
+          new GatewayConfig(testEnvironment({ PORT: '8080' })),
+          new MemoryLogDestination(),
+        ),
       ],
       providers: [ConfigConsumer],
     })

@@ -8,13 +8,16 @@
     "build": "tsc -b tsconfig.build.json",
     "start": "node --env-file-if-exists=.env dist/main.js",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "demo": "node --env-file-if-exists=.env src/demo/ready-demo.mts"
   },
   "dependencies": {
     "@nestjs/common": "11.2.8",
     "@nestjs/core": "11.2.8",
     "@nestjs/platform-fastify": "11.2.8",
     "@portunus/common": "workspace:*",
+    "@portunus/database": "workspace:*",
+    "ioredis": "6.0.0",
     "nestjs-pino": "5.3.1",
     "pino": "10.4.0",
     "pino-http": "11.0.0",
@@ -24,6 +27,8 @@
   },
   "devDependencies": {
     "@nestjs/cli": "11.0.14",
-    "pino-pretty": "13.2.0"
+    "openai": "7.59.0",
+    "pino-pretty": "13.2.0",
+    "testcontainers": "12.2.1"
   }
 }

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from './app.factory';
 import { resolveRequestId } from './request-id';
 import { MemoryLogDestination } from './testing/memory-log-destination';
+import { testEnvironment } from './testing/test-environment';
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const LONGEST_ACCEPTED_ID = 'a'.repeat(128);
@@ -32,7 +33,7 @@ describe('x-request-id response header', () => {
   let app: NestFastifyApplication;
 
   beforeAll(async () => {
-    app = await createApp({ LOG_LEVEL: 'silent' }, new MemoryLogDestination());
+    app = await createApp(testEnvironment({ LOG_LEVEL: 'silent' }), new MemoryLogDestination());
   });
 
   afterAll(async () => {

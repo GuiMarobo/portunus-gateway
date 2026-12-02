@@ -3,6 +3,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from './app.factory';
 import { isCompletedRequestLine, MemoryLogDestination } from './testing/memory-log-destination';
+import { testEnvironment } from './testing/test-environment';
 
 const PROBE_MESSAGE = 'probe service finished its work';
 
@@ -35,7 +36,9 @@ describe('request context propagation', () => {
   let app: NestFastifyApplication;
 
   beforeAll(async () => {
-    app = await createApp({ LOG_LEVEL: 'info' }, logs, [ProbeModule]);
+    app = await createApp(testEnvironment({ LOG_LEVEL: 'info' }), logs, {
+      additionalModules: [ProbeModule],
+    });
   });
 
   afterAll(async () => {

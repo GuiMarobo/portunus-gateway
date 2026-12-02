@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createApp } from './app.factory';
 import type { ExitProcess } from './graceful-shutdown';
 import { type LogEntry, MemoryLogDestination } from './testing/memory-log-destination';
+import { testEnvironment } from './testing/test-environment';
 
 const LOOPBACK_HOST = '127.0.0.1';
 const EPHEMERAL_PORT = 0;
@@ -46,12 +47,10 @@ async function listeningApp(
   environment: Record<string, string>,
   exitProcess: ExitProcess = () => undefined,
 ): Promise<{ app: NestFastifyApplication; slowUrl: string }> {
-  const app = await createApp(
-    { LOG_LEVEL: 'info', ...environment },
-    logs,
-    [SlowModule],
+  const app = await createApp(testEnvironment({ LOG_LEVEL: 'info', ...environment }), logs, {
+    additionalModules: [SlowModule],
     exitProcess,
-  );
+  });
   await app.listen(EPHEMERAL_PORT, LOOPBACK_HOST);
   return { app, slowUrl: `${await app.getUrl()}/slow` };
 }

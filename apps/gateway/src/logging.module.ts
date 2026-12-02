@@ -57,6 +57,7 @@ export class LoggingModule {
             },
             destination,
           ],
+          assignResponse: true,
         }),
       ],
     };

@@ -2,12 +2,13 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from './app.factory';
 import { MemoryLogDestination } from './testing/memory-log-destination';
+import { testEnvironment } from './testing/test-environment';
 
 describe('GET /health', () => {
   let app: NestFastifyApplication;
 
   beforeEach(async () => {
-    app = await createApp({}, new MemoryLogDestination());
+    app = await createApp(testEnvironment(), new MemoryLogDestination());
   });
 
   afterEach(async () => {
@@ -25,6 +26,6 @@ describe('GET /health', () => {
     const response = await app.inject({ method: 'GET', url: '/v1/health' });
 
     expect(response.statusCode).toBe(404);
-    expect(response.json()).toMatchObject({ statusCode: 404, error: 'Not Found' });
+    expect(response.json()).toMatchObject({ error: { type: 'invalid_request_error' } });
   });
 });

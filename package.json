@@ -13,7 +13,9 @@
     "test:int": "vitest run --config vitest.int.config.mts",
     "lint": "eslint .",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "db:generate": "pnpm --filter @portunus/database db:generate",
+    "db:migrate": "pnpm --filter @portunus/database db:migrate"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

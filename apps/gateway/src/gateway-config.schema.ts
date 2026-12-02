@@ -6,6 +6,7 @@ import {
   MAX_TCP_PORT,
   MIN_TCP_PORT,
 } from './http-server.constants';
+import { API_KEY_PREFIX } from './modules/auth/domain/api-key-prefix';
 
 const NODE_ENVIRONMENTS = ['development', 'test', 'production'] as const;
 const DEFAULT_NODE_ENVIRONMENT = 'development';
@@ -15,6 +16,19 @@ const BOOLEAN_FLAGS = { true: true, false: false } as const;
 const DEFAULT_LOG_PRETTY = false;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 8_000;
 const MAX_SHUTDOWN_TIMEOUT_MS = 300_000;
+const POSTGRES_URL_PROTOCOL = /^postgres(ql)?$/;
+const DEFAULT_DATABASE_POOL_MAX = 10;
+const MAX_DATABASE_POOL_MAX = 100;
+const DEFAULT_DATABASE_STATEMENT_TIMEOUT_MS = 5_000;
+const REDIS_URL_PROTOCOL = /^rediss?$/;
+const DEFAULT_AUTH_CACHE_TTL_SECONDS = 60;
+const MAX_AUTH_CACHE_TTL_SECONDS = 3_600;
+const DEFAULT_AUTH_NEGATIVE_CACHE_TTL_SECONDS = 10;
+const MAX_AUTH_NEGATIVE_CACHE_TTL_SECONDS = 60;
+const DEFAULT_API_KEY_LAST_USED_THROTTLE_SECONDS = 60;
+const MAX_API_KEY_LAST_USED_THROTTLE_SECONDS = 3_600;
+const MIN_ADMIN_API_KEY_LENGTH = 32;
+const WITHOUT_WHITESPACE = /^\S+$/;
 
 const booleanFlag = z.enum(['true', 'false']).transform((flag) => BOOLEAN_FLAGS[flag]);
 
@@ -28,6 +42,30 @@ export const gatewayConfigSchema = z
     SHUTDOWN_TIMEOUT_MS: integerFromEnv(z.number().positive().max(MAX_SHUTDOWN_TIMEOUT_MS)).default(
       DEFAULT_SHUTDOWN_TIMEOUT_MS,
     ),
+    DATABASE_URL: z.url({ protocol: POSTGRES_URL_PROTOCOL }),
+    DATABASE_POOL_MAX: integerFromEnv(z.number().positive().max(MAX_DATABASE_POOL_MAX)).default(
+      DEFAULT_DATABASE_POOL_MAX,
+    ),
+    DATABASE_STATEMENT_TIMEOUT_MS: integerFromEnv(z.number().positive()).default(
+      DEFAULT_DATABASE_STATEMENT_TIMEOUT_MS,
+    ),
+    REDIS_URL: z.url({ protocol: REDIS_URL_PROTOCOL }),
+    AUTH_CACHE_TTL_SECONDS: integerFromEnv(
+      z.number().positive().max(MAX_AUTH_CACHE_TTL_SECONDS),
+    ).default(DEFAULT_AUTH_CACHE_TTL_SECONDS),
+    AUTH_NEGATIVE_CACHE_TTL_SECONDS: integerFromEnv(
+      z.number().positive().max(MAX_AUTH_NEGATIVE_CACHE_TTL_SECONDS),
+    ).default(DEFAULT_AUTH_NEGATIVE_CACHE_TTL_SECONDS),
+    API_KEY_LAST_USED_THROTTLE_SECONDS: integerFromEnv(
+      z.number().positive().max(MAX_API_KEY_LAST_USED_THROTTLE_SECONDS),
+    ).default(DEFAULT_API_KEY_LAST_USED_THROTTLE_SECONDS),
+    ADMIN_API_KEY: z
+      .string()
+      .min(MIN_ADMIN_API_KEY_LENGTH)
+      .regex(WITHOUT_WHITESPACE, { message: 'must not contain whitespace' })
+      .refine((key) => !key.startsWith(API_KEY_PREFIX), {
+        message: `must not be a tenant API key (${API_KEY_PREFIX} prefix)`,
+      }),
   })
   .refine((config) => !(config.NODE_ENV === 'production' && config.LOG_PRETTY), {
     path: ['LOG_PRETTY'],

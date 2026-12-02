@@ -1,5 +1,7 @@
 import { type DynamicModule, Module, type Type } from '@nestjs/common';
+import { APP_FILTER } from '@nestjs/core';
 import type { DestinationStream } from 'pino';
+import { DatabaseModule } from './database.module';
 import type { GatewayConfig } from './gateway-config';
 import { GatewayConfigModule } from './gateway-config.module';
 import {
@@ -10,25 +12,51 @@ import {
 } from './graceful-shutdown';
 import { HealthController } from './health.controller';
 import { LoggingModule } from './logging.module';
+import { ModelsController } from './models.controller';
+import { AdminModule } from './modules/admin/admin.module';
+import { AuthModule } from './modules/auth/auth.module';
+import { TenantsModule } from './modules/tenants/tenants.module';
+import type { Clock } from './modules/auth/domain/clock';
+import { SystemClock } from './modules/auth/infrastructure/system-clock';
+import { OpenAiExceptionFilter } from './openai-exception.filter';
+import { RedisModule } from './redis.module';
+
+export interface AppOptions {
+  readonly additionalModules?: Type[];
+  readonly exitProcess?: ExitProcess;
+  readonly clock?: Clock;
+}
 
 @Module({
-  controllers: [HealthController],
+  controllers: [HealthController, ModelsController],
 })
 export class AppModule {
   static register(
     config: GatewayConfig,
     logDestination: DestinationStream,
-    additionalModules: Type[] = [],
-    exitProcess: ExitProcess = exitCurrentProcess,
+    {
+      additionalModules = [],
+      exitProcess = exitCurrentProcess,
+      clock = new SystemClock(),
+    }: AppOptions = {},
   ): DynamicModule {
     return {
       module: AppModule,
       imports: [
         GatewayConfigModule.register(config),
         LoggingModule.register(config, logDestination),
+        DatabaseModule,
+        RedisModule,
+        AdminModule,
+        TenantsModule,
+        AuthModule.register(clock),
         ...additionalModules,
       ],
-      providers: [GracefulShutdown, { provide: EXIT_PROCESS, useValue: exitProcess }],
+      providers: [
+        GracefulShutdown,
+        { provide: EXIT_PROCESS, useValue: exitProcess },
+        { provide: APP_FILTER, useClass: OpenAiExceptionFilter },
+      ],
     };
   }
 }
