@@ -1,6 +1,13 @@
-export type OpenAiErrorType = 'invalid_request_error' | 'server_error';
+export type OpenAiErrorType = 'invalid_request_error' | 'server_error' | 'api_error';
 
-export type OpenAiErrorCode = 'invalid_api_key' | 'conflict' | 'service_unavailable';
+export type OpenAiErrorCode =
+  | 'invalid_api_key'
+  | 'conflict'
+  | 'service_unavailable'
+  | 'unknown_parameter'
+  | 'unsupported_parameter'
+  | 'provider_error'
+  | 'provider_timeout';
 
 export interface OpenAiErrorBody {
   readonly message: string;
@@ -20,9 +27,15 @@ const HTTP_STATUS = {
   conflict: 409,
   internalServerError: 500,
   serviceUnavailable: 503,
+  badGateway: 502,
+  gatewayTimeout: 504,
 } as const;
 
 const INTERNAL_ERROR_MESSAGE = 'The server had an error while processing your request.';
+const UNKNOWN_PARAMETER_MESSAGE_PREFIX = 'Unrecognized request argument supplied: ';
+const PROVIDER_ERROR_MESSAGE = 'The model provider failed to process your request.';
+const PROVIDER_TIMEOUT_MESSAGE =
+  'The model provider did not respond in time. Please retry your request.';
 
 export class OpenAiError extends Error {
   override readonly name = 'OpenAiError';
@@ -48,6 +61,10 @@ function invalidRequest(
   return new OpenAiError(status, { message, type: 'invalid_request_error', param, code });
 }
 
+function apiError(status: number, message: string, code: OpenAiErrorCode): OpenAiError {
+  return new OpenAiError(status, { message, type: 'api_error', param: null, code });
+}
+
 function serverError(status: number, message: string, code: OpenAiErrorCode | null): OpenAiError {
   return new OpenAiError(status, { message, type: 'server_error', param: null, code });
 }
@@ -65,4 +82,17 @@ export const openAiErrors = {
     serverError(HTTP_STATUS.internalServerError, INTERNAL_ERROR_MESSAGE, null),
   serviceUnavailable: (message: string): OpenAiError =>
     serverError(HTTP_STATUS.serviceUnavailable, message, 'service_unavailable'),
+  unknownParameter: (param: string): OpenAiError =>
+    invalidRequest(
+      HTTP_STATUS.badRequest,
+      `${UNKNOWN_PARAMETER_MESSAGE_PREFIX}${param}`,
+      param,
+      'unknown_parameter',
+    ),
+  unsupportedParameter: (message: string, param?: string): OpenAiError =>
+    invalidRequest(HTTP_STATUS.badRequest, message, param ?? null, 'unsupported_parameter'),
+  providerError: (): OpenAiError =>
+    apiError(HTTP_STATUS.badGateway, PROVIDER_ERROR_MESSAGE, 'provider_error'),
+  providerTimeout: (): OpenAiError =>
+    apiError(HTTP_STATUS.gatewayTimeout, PROVIDER_TIMEOUT_MESSAGE, 'provider_timeout'),
 };
