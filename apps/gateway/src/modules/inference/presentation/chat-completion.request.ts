@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { withOpenAiCode } from '../../../zod-validation.pipe';
+import type { ChatRequest } from '../domain/chat-request';
 
 const MESSAGE_ROLES = ['system', 'developer', 'user', 'assistant'] as const;
 const MIN_TEMPERATURE = 0;
@@ -44,3 +45,17 @@ export const chatCompletionRequestSchema = z.strictObject({
 });
 
 export type ChatCompletionRequest = z.infer<typeof chatCompletionRequestSchema>;
+
+export function toChatRequest(body: ChatCompletionRequest): ChatRequest {
+  return {
+    model: body.model,
+    messages: body.messages,
+    temperature: body.temperature,
+    topP: body.top_p,
+    maxTokens: body.max_tokens,
+    stop: body.stop,
+    presencePenalty: body.presence_penalty,
+    frequencyPenalty: body.frequency_penalty,
+    user: body.user,
+  };
+}

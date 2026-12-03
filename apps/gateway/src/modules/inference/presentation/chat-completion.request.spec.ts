@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { rejectionOf } from '../../../testing/pipe-rejection';
 import { ZodValidationPipe } from '../../../zod-validation.pipe';
-import { chatCompletionRequestSchema } from './chat-completion.request';
+import { chatCompletionRequestSchema, toChatRequest } from './chat-completion.request';
 
 const userMessage = { role: 'user', content: 'Hi' };
 
@@ -158,5 +158,28 @@ describe('chat completion request schema', () => {
     const body = withField(field, value);
 
     expect(accepted(body)).toEqual(body);
+  });
+});
+
+describe('toChatRequest', () => {
+  it('carries every validated field into the domain chat request', () => {
+    const body = chatCompletionRequestSchema.parse(fullRequest);
+
+    expect(toChatRequest(body)).toEqual({
+      model: 'gpt-4o-mini',
+      messages: [
+        { role: 'system', content: 'Be brief.' },
+        { role: 'developer', content: 'Answer in English.', name: 'policy' },
+        { role: 'user', content: 'Hi', name: 'alice' },
+        { role: 'assistant', content: '' },
+      ],
+      temperature: 0.7,
+      topP: 0.9,
+      maxTokens: 256,
+      stop: ['\n\n', 'END'],
+      presencePenalty: 0.5,
+      frequencyPenalty: -0.5,
+      user: 'end-user-42',
+    });
   });
 });

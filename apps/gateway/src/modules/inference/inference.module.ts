@@ -8,6 +8,7 @@ import { CompleteChatUseCase } from './application/complete-chat.use-case';
 import { InferencePipeline } from './application/inference-pipeline';
 import { ProviderStage } from './application/provider.stage';
 import type { InferenceStage } from './domain/inference-stage';
+import { ChatCompletionsController } from './presentation/chat-completions.controller';
 
 const INFERENCE_STAGES = Symbol('InferenceStages');
 
@@ -17,6 +18,7 @@ export class InferenceModule {
     return {
       module: InferenceModule,
       imports: [ProvidersModule],
+      controllers: [ChatCompletionsController],
       providers: [
         { provide: CLOCK, useValue: clock },
         { provide: RANDOM_SOURCE, useClass: CryptoRandomSource },
