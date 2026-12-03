@@ -8,6 +8,7 @@ export default defineConfig({
   ssr: shared.ssr,
   test: {
     include: ['{apps,libs}/*/src/**/*.int-spec.ts'],
+    globalSetup: ['apps/gateway/src/testing/mock-provider.global-setup.ts'],
     environment: 'node',
     testTimeout: INTEGRATION_TIMEOUT_MS,
     hookTimeout: INTEGRATION_TIMEOUT_MS,

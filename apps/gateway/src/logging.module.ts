@@ -16,11 +16,13 @@ interface SerializedResponse {
   headers: OutgoingHttpHeaders;
 }
 
-const CREDENTIAL_HEADER_PATHS = [
+const CREDENTIAL_PATHS = [
   'req.headers.authorization',
   'req.headers["x-api-key"]',
   'req.headers.cookie',
   'res.headers["set-cookie"]',
+  'PROVIDER_API_KEY',
+  '*.PROVIDER_API_KEY',
 ];
 
 const QUERY_STRING_SEPARATOR = '?';
@@ -45,7 +47,7 @@ export class LoggingModule {
             {
               level: config.LOG_LEVEL,
               customProps: requestContext,
-              redact: CREDENTIAL_HEADER_PATHS,
+              redact: CREDENTIAL_PATHS,
               serializers: {
                 req: ({ method, url, headers }: SerializedRequest) => ({
                   method,

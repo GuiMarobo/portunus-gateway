@@ -18,7 +18,7 @@ pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm lint
 pnpm test        # unitários, sem Docker
-pnpm test:int    # integração, exige Docker
+pnpm test:int    # integração, exige Docker (constrói a imagem do mock uma vez por execução)
 
 docker compose -f infra/docker-compose.yml --profile core up -d --wait
 cp apps/gateway/.env.example apps/gateway/.env
@@ -62,6 +62,16 @@ O gateway lê `apps/gateway/.env` (modelo em [apps/gateway/.env.example](./apps/
 | `AUTH_CACHE_TTL_SECONDS`             | `60` (1 a 3600) | Por quanto tempo uma chave válida fica no cache do Redis. Também é o pior caso da corrida entre revogação e cache ([ADR 013](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/013-formato-e-hash-da-chave-de-api.md)) |
 | `AUTH_NEGATIVE_CACHE_TTL_SECONDS`    | `10` (1 a 60)   | Por quanto tempo uma chave inexistente fica lembrada                                                                                                                                                                                        |
 | `API_KEY_LAST_USED_THROTTLE_SECONDS` | `60` (1 a 3600) | Janela mínima entre duas gravações do "último uso" de uma chave                                                                                                                                                                             |
+
+Variáveis que entraram no E3 (provedor upstream; no E3 é sempre o mock):
+
+| Variável              | Padrão                 | Para que serve                                                                                                                                                                                       |
+| --------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PROVIDER_BASE_URL`   | obrigatória            | Raiz `/v1` do provedor, `http://` ou `https://`, sem barra final. O mock local é `http://localhost:3001/v1`; um cenário fixo do mock vai no caminho (`http://localhost:3001/scenarios/error=500/v1`) |
+| `PROVIDER_API_KEY`    | obrigatória            | Chave enviada ao provedor em `Authorization: Bearer`, sem espaços. Nunca é ecoada no erro de configuração e é redigida no log. O mock aceita qualquer valor                                          |
+| `PROVIDER_TIMEOUT_MS` | `30000` (100 a 300000) | Tempo máximo de uma chamada ao provedor, da conexão ao fim do corpo ([ADR 015](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/015-limites-e-erros-do-provedor.md))           |
+
+O `PROVIDER_TIMEOUT_MS` padrão (30 s) é maior que o `SHUTDOWN_TIMEOUT_MS` (8 s): uma inferência em andamento durante o desligamento pode ser cortada. A política de dreno de inferências fica para o E7/E16.
 
 Se a porta 5432 do host já estiver ocupada e o Compose subir com `POSTGRES_HOST_PORT=55432`, ajuste a porta no `DATABASE_URL` do `.env`. O `pnpm db:migrate` usa o `DATABASE_URL` do ambiente ou, na falta dele, o de `apps/gateway/.env`.
 

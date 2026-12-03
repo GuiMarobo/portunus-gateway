@@ -2,7 +2,9 @@ import type { ChatRequest } from '../../inference/domain/chat-request';
 
 export const LLM_PROVIDER = Symbol('LlmProvider');
 
-export type FinishReason = 'stop' | 'length';
+export const FINISH_REASONS = ['stop', 'length'] as const;
+
+export type FinishReason = (typeof FINISH_REASONS)[number];
 
 export interface ProviderTokenUsage {
   readonly promptTokens: number;
