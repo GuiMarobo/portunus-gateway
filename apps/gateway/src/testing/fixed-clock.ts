@@ -1,4 +1,4 @@
-import type { Clock } from '../modules/auth/domain/clock';
+import type { Clock } from '../shared/domain/clock';
 
 export class FixedClock implements Clock {
   constructor(private readonly instant: Date) {}

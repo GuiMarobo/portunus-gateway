@@ -29,6 +29,15 @@ const DEFAULT_API_KEY_LAST_USED_THROTTLE_SECONDS = 60;
 const MAX_API_KEY_LAST_USED_THROTTLE_SECONDS = 3_600;
 const MIN_ADMIN_API_KEY_LENGTH = 32;
 const WITHOUT_WHITESPACE = /^\S+$/;
+const HTTP_URL_PROTOCOL = /^https?$/;
+const DEFAULT_PROVIDER_TIMEOUT_MS = 30_000;
+const MIN_PROVIDER_TIMEOUT_MS = 100;
+const MAX_PROVIDER_TIMEOUT_MS = 300_000;
+const BYTES_PER_KIB = 1024;
+const BYTES_PER_MIB = 1024 * BYTES_PER_KIB;
+const DEFAULT_CHAT_BODY_LIMIT_BYTES = BYTES_PER_MIB;
+const MIN_CHAT_BODY_LIMIT_BYTES = BYTES_PER_KIB;
+const MAX_CHAT_BODY_LIMIT_BYTES = 16 * BYTES_PER_MIB;
 
 const booleanFlag = z.enum(['true', 'false']).transform((flag) => BOOLEAN_FLAGS[flag]);
 
@@ -66,6 +75,16 @@ export const gatewayConfigSchema = z
       .refine((key) => !key.startsWith(API_KEY_PREFIX), {
         message: `must not be a tenant API key (${API_KEY_PREFIX} prefix)`,
       }),
+    PROVIDER_BASE_URL: z.url({ protocol: HTTP_URL_PROTOCOL }),
+    PROVIDER_API_KEY: z.string().regex(WITHOUT_WHITESPACE, {
+      message: 'must be non-empty and without whitespace',
+    }),
+    PROVIDER_TIMEOUT_MS: integerFromEnv(
+      z.number().min(MIN_PROVIDER_TIMEOUT_MS).max(MAX_PROVIDER_TIMEOUT_MS),
+    ).default(DEFAULT_PROVIDER_TIMEOUT_MS),
+    CHAT_BODY_LIMIT_BYTES: integerFromEnv(
+      z.number().min(MIN_CHAT_BODY_LIMIT_BYTES).max(MAX_CHAT_BODY_LIMIT_BYTES),
+    ).default(DEFAULT_CHAT_BODY_LIMIT_BYTES),
   })
   .refine((config) => !(config.NODE_ENV === 'production' && config.LOG_PRETTY), {
     path: ['LOG_PRETTY'],

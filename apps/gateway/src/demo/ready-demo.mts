@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import OpenAI, { APIError } from 'openai';
+import OpenAI, { APIError, BadRequestError } from 'openai';
 import { z } from 'zod';
 
 const DEFAULT_GATEWAY_URL = 'http://localhost:3000';
@@ -10,6 +10,14 @@ const HTTP_CREATED = 201;
 const HTTP_NO_CONTENT = 204;
 const HTTP_UNAUTHORIZED = 401;
 const INVALID_API_KEY_CODE = 'invalid_api_key';
+const CHAT_MODEL = 'gpt-4o-mini';
+const COMPLETION_ID_PREFIX = 'chatcmpl-';
+const OUT_OF_RANGE_TEMPERATURE = 5;
+const OUT_OF_RANGE_PARAM = 'temperature';
+const DEMO_MESSAGES = [
+  { role: 'system', content: 'You are a concise assistant.' },
+  { role: 'user', content: 'Say hello to the Portunus gateway.' },
+] as const;
 const EXIT_FAILURE = 1;
 
 const createdTenantSchema = z.object({ id: z.string(), name: z.string() });
@@ -90,6 +98,49 @@ async function listModels(sdk: OpenAI): Promise<StepOutcome<undefined>> {
   };
 }
 
+async function completeChat(sdk: OpenAI): Promise<StepOutcome<undefined>> {
+  const completion = await sdk.chat.completions.create({
+    model: CHAT_MODEL,
+    messages: [...DEMO_MESSAGES],
+  });
+  if (!completion.id.startsWith(COMPLETION_ID_PREFIX)) {
+    throw new DemoStepFailed(`unexpected completion: ${JSON.stringify(completion)}`);
+  }
+  const [choice] = completion.choices;
+  const usage = completion.usage;
+  return {
+    value: undefined,
+    detail: [
+      `id=${completion.id} model=${completion.model}`,
+      `finish_reason=${String(choice?.finish_reason)}`,
+      `usage=${String(usage?.prompt_tokens)}+${String(usage?.completion_tokens)}=${String(usage?.total_tokens)} tokens`,
+      `content=${JSON.stringify(choice?.message.content)}`,
+    ].join(' '),
+  };
+}
+
+async function completeChatRefused(sdk: OpenAI): Promise<StepOutcome<undefined>> {
+  try {
+    await sdk.chat.completions.create({
+      model: CHAT_MODEL,
+      messages: [...DEMO_MESSAGES],
+      temperature: OUT_OF_RANGE_TEMPERATURE,
+    });
+  } catch (error) {
+    if (!(error instanceof BadRequestError)) {
+      throw error;
+    }
+    const detail = `${error.constructor.name} status=${String(error.status)} param=${String(error.param)} code=${String(error.code)} message=${JSON.stringify(error.message)}`;
+    if (error.param !== OUT_OF_RANGE_PARAM) {
+      throw new DemoStepFailed(`expected 400 with param ${OUT_OF_RANGE_PARAM}, got ${detail}`);
+    }
+    return { value: undefined, detail };
+  }
+  throw new DemoStepFailed(
+    `expected BadRequestError, temperature ${String(OUT_OF_RANGE_TEMPERATURE)} was accepted`,
+  );
+}
+
 function isApiError(error: unknown): error is APIError {
   return error instanceof APIError;
 }
@@ -145,12 +196,19 @@ async function runDemo(gatewayUrl: string, adminKey: string): Promise<void> {
   });
   const sdk = sdkWith(gatewayUrl, issued.key);
   await step('SDK models.list() with the key', () => listModels(sdk));
+  await step('SDK chat.completions.create() with the key', () => completeChat(sdk));
+  await step(
+    `SDK chat.completions.create() with temperature ${String(OUT_OF_RANGE_TEMPERATURE)}`,
+    () => completeChatRefused(sdk),
+  );
   await step('admin revokes the key', async () => {
     await admin.revokeKey(tenant.id, issued.id);
     return { value: undefined, detail: '204' };
   });
   await step('SDK models.list() with the revoked key', () => listModelsRefused(sdk));
-  process.stdout.write('ready: tenant created, key authenticated, revoked key refused\n');
+  process.stdout.write(
+    'ready: tenant created, chat completed through the gateway, invalid body refused with param, revoked key refused\n',
+  );
 }
 
 function adminKeyFromEnvironment(): string {

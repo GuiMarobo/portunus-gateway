@@ -18,6 +18,17 @@ const CONFIGURATION_ENTRY_POINTS = [
   'libs/database/drizzle.config.ts',
 ];
 
+const K6_SCRIPTS = ['load-tests/**/*.js'];
+
+const NETWORK_GLOBALS_RESTRICTION = [
+  'error',
+  {
+    name: 'fetch',
+    message:
+      'domain/ and application/ never reach the network; call a port implemented in infrastructure/.',
+  },
+];
+
 const OUTER_LAYERS_OF_DOMAIN = '(^|/)(application|infrastructure|presentation)(/|$)';
 const OUTER_LAYERS_OF_APPLICATION = '(^|/)(infrastructure|presentation)(/|$)';
 
@@ -57,6 +68,13 @@ export default defineConfig(
     },
   },
   {
+    files: K6_SCRIPTS,
+    extends: [tseslint.configs.disableTypeChecked],
+    languageOptions: {
+      globals: { __ENV: 'readonly' },
+    },
+  },
+  {
     files: CONFIGURATION_ENTRY_POINTS,
     rules: {
       'no-restricted-properties': 'off',
@@ -80,6 +98,7 @@ export default defineConfig(
           ],
         },
       ],
+      'no-restricted-globals': NETWORK_GLOBALS_RESTRICTION,
     },
   },
   {
@@ -90,12 +109,17 @@ export default defineConfig(
         {
           patterns: [
             {
+              group: FRAMEWORK_AND_DRIVER_PACKAGES,
+              message: 'application/ is framework-free: Nest wires it from the *.module.ts.',
+            },
+            {
               regex: OUTER_LAYERS_OF_APPLICATION,
               message: 'application/ depends only on domain/ ports, never on adapters.',
             },
           ],
         },
       ],
+      'no-restricted-globals': NETWORK_GLOBALS_RESTRICTION,
     },
   },
   prettier,

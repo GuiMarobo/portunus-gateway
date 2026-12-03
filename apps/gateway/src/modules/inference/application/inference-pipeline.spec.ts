@@ -1,0 +1,114 @@
+import { describe, expect, it } from 'vitest';
+import type { ProviderCompletion } from '../../providers/domain/llm-provider';
+import { ProviderTimeoutError } from '../../providers/domain/provider-timeout.error';
+import type { InferenceContext } from '../domain/inference-context';
+import type { InferenceStage, NextStage } from '../domain/inference-stage';
+import { InferencePipeline } from './inference-pipeline';
+import { PipelineAssemblyError } from './pipeline-assembly.error';
+
+const CONTEXT: InferenceContext = {
+  tenant: {
+    tenantId: '0199a000-0000-7000-8000-000000000002',
+    apiKeyId: '0199a000-0000-7000-8000-000000000001',
+    keyPrefix: 'ptn_01234567',
+  },
+  requestId: 'req-1',
+  request: { model: 'gpt-4o', messages: [{ role: 'user', content: 'Hi' }] },
+  signal: new AbortController().signal,
+};
+
+const PROVIDER_ANSWER: ProviderCompletion = {
+  content: 'Hello from the provider',
+  finishReason: 'stop',
+  model: 'gpt-4o',
+  usage: { promptTokens: 12, completionTokens: 5 },
+  providerRequestId: 'provider-req-1',
+};
+
+function stage(
+  name: string,
+  handle: (next: NextStage) => Promise<ProviderCompletion>,
+): InferenceStage {
+  return { name, handle: (_context, next) => handle(next) };
+}
+
+function answering(name: string, answer: ProviderCompletion): InferenceStage {
+  return stage(name, () => Promise.resolve(answer));
+}
+
+function recordingPassThrough(name: string, visited: string[]): InferenceStage {
+  return stage(name, (next) => {
+    visited.push(name);
+    return next();
+  });
+}
+
+describe('InferencePipeline', () => {
+  it('runs the stages in the declared order and returns the last answer', async () => {
+    const visited: string[] = [];
+    const pipeline = new InferencePipeline([
+      recordingPassThrough('first', visited),
+      recordingPassThrough('second', visited),
+      stage('provider', () => {
+        visited.push('provider');
+        return Promise.resolve(PROVIDER_ANSWER);
+      }),
+    ]);
+
+    const answer = await pipeline.run(CONTEXT);
+
+    expect(visited).toEqual(['first', 'second', 'provider']);
+    expect(answer).toEqual(PROVIDER_ANSWER);
+  });
+
+  it('stops at a stage that answers without calling next', async () => {
+    const visited: string[] = [];
+    const cachedAnswer = { ...PROVIDER_ANSWER, content: 'Hello from the cache' };
+    const pipeline = new InferencePipeline([
+      recordingPassThrough('first', visited),
+      answering('cache', cachedAnswer),
+      recordingPassThrough('provider', visited),
+    ]);
+
+    const answer = await pipeline.run(CONTEXT);
+
+    expect(answer).toEqual(cachedAnswer);
+    expect(visited).toEqual(['first']);
+  });
+
+  it('lets a stage act on the inner answer on the way back', async () => {
+    const pipeline = new InferencePipeline([
+      stage('cost', async (next) => {
+        const answer = await next();
+        return { ...answer, content: `${answer.content} (priced)` };
+      }),
+      answering('provider', PROVIDER_ANSWER),
+    ]);
+
+    const answer = await pipeline.run(CONTEXT);
+
+    expect(answer.content).toBe('Hello from the provider (priced)');
+  });
+
+  it('lets an error thrown by an inner stage rise through the outer stages', async () => {
+    const visited: string[] = [];
+    const timeout = new ProviderTimeoutError();
+    const pipeline = new InferencePipeline([
+      recordingPassThrough('first', visited),
+      stage('provider', () => Promise.reject(timeout)),
+    ]);
+
+    await expect(pipeline.run(CONTEXT)).rejects.toBe(timeout);
+    expect(visited).toEqual(['first']);
+  });
+
+  it('refuses to assemble an empty chain instead of answering with nothing', () => {
+    expect(() => new InferencePipeline([])).toThrow(PipelineAssemblyError);
+  });
+
+  it('fails as misassembled when the last stage calls next', async () => {
+    const pipeline = new InferencePipeline([recordingPassThrough('first', [])]);
+
+    await expect(pipeline.run(CONTEXT)).rejects.toThrow(PipelineAssemblyError);
+  });
+});

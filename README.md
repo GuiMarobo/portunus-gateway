@@ -2,7 +2,7 @@
 
 Gateway compatível com a API da OpenAI que fica entre as aplicações e os provedores de LLM, concentrando num único ponto o controle de custo, cache, limites, resiliência, observabilidade e avaliação de qualidade. É um projeto de aprendizado: o objetivo é construir, passo a passo e com cada decisão registrada, o tipo de sistema que um dev pleno encontra em produção. O porquê está em [CONTEXT.md](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/CONTEXT.md), o como em [ARQUITETURA.md](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/ARQUITETURA.md) e o andamento em [ROADMAP.md](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/ROADMAP.md), todos no repo [portunus-gateway-setup](https://github.com/GuiMarobo/portunus-gateway-setup), que guarda a documentação de apoio, as specs e as instruções do agente.
 
-> **Estado atual (E2 concluído):** monorepo, ferramental de qualidade, CI, o **provedor mock** ([apps/mock-provider](./apps/mock-provider/README.md)), que imita a API da OpenAI com respostas determinísticas e falhas sob demanda, e um gateway com **tenants, chaves de API e autenticação**. O operador cria tenants e emite e revoga chaves pelas rotas `/admin`, protegidas por uma credencial própria. As aplicações autenticam com `Authorization: Bearer <chave>` pelo SDK oficial da OpenAI, e a primeira rota protegida é `GET /v1/models`, que ainda devolve uma lista vazia. Ainda não há rota de inferência no gateway; ela chega no E3.
+> **Estado atual (E3 concluído):** monorepo, ferramental de qualidade, CI, o **provedor mock** ([apps/mock-provider](./apps/mock-provider/README.md)), que imita a API da OpenAI com respostas determinísticas e falhas sob demanda, e um gateway com **tenants, chaves de API e autenticação** (E2) e a primeira rota de inferência, **`POST /v1/chat/completions`** (E3). Um app com o SDK oficial da OpenAI, trocando só `baseURL` e `apiKey`, recebe pelo gateway a resposta do mock; um corpo inválido recebe `400` com `error.param` apontando o campo; uma falha do provedor vira `502` (`provider_error`) ou `504` (`provider_timeout`). O provedor upstream ainda é sempre o mock; aliases, custo e provedores reais chegam no E4, e streaming no E5.
 
 ## Pré-requisitos
 
@@ -18,7 +18,7 @@ pnpm install --frozen-lockfile
 pnpm typecheck
 pnpm lint
 pnpm test        # unitários, sem Docker
-pnpm test:int    # integração, exige Docker
+pnpm test:int    # integração, exige Docker (constrói a imagem do mock uma vez por execução)
 
 docker compose -f infra/docker-compose.yml --profile core up -d --wait
 cp apps/gateway/.env.example apps/gateway/.env
@@ -63,18 +63,73 @@ O gateway lê `apps/gateway/.env` (modelo em [apps/gateway/.env.example](./apps/
 | `AUTH_NEGATIVE_CACHE_TTL_SECONDS`    | `10` (1 a 60)   | Por quanto tempo uma chave inexistente fica lembrada                                                                                                                                                                                        |
 | `API_KEY_LAST_USED_THROTTLE_SECONDS` | `60` (1 a 3600) | Janela mínima entre duas gravações do "último uso" de uma chave                                                                                                                                                                             |
 
+Variáveis que entraram no E3 (o provedor upstream do E3 é sempre o mock):
+
+| Variável                | Padrão                      | Para que serve                                                                                                                                                                                                                                                                                                                                 |
+| ----------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PROVIDER_BASE_URL`     | obrigatória                 | Raiz `/v1` do provedor, `http://` ou `https://`, sem barra final. O mock local é `http://localhost:3001/v1`; um cenário fixo do mock vai no caminho (`http://localhost:3001/scenarios/error=500/v1`)                                                                                                                                           |
+| `PROVIDER_API_KEY`      | obrigatória                 | Chave enviada ao provedor em `Authorization: Bearer`, sem espaços. Nunca é ecoada no erro de configuração e é redigida no log. O mock aceita qualquer valor                                                                                                                                                                                    |
+| `PROVIDER_TIMEOUT_MS`   | `30000` (100 a 300000)      | Tempo máximo de uma chamada ao provedor, da conexão ao fim do corpo ([ADR 015](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/015-limites-e-erros-do-provedor.md))                                                                                                                                                     |
+| `CHAT_BODY_LIMIT_BYTES` | `1048576` (1024 a 16777216) | Maior corpo de requisição aceito, em bytes (não em caracteres: acento e emoji ocupam mais de 1 byte em UTF-8). Vale para o servidor inteiro; acima dele a resposta é `413` no formato da OpenAI, antes do parse do JSON ([ADR 015](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/015-limites-e-erros-do-provedor.md)) |
+
+O limite de corpo é checado pelo Fastify ao ler o corpo, antes do guard de autenticação do Nest. Por isso um corpo grande demais recebe `413` mesmo sem chave (e não `401`): um anônimo consegue fazer o gateway ler até `CHAT_BODY_LIMIT_BYTES` antes de ser recusado. Com `content-length` acima do limite, a recusa é imediata, sem ler o corpo; sem `content-length` (_chunked_), o Fastify conta os bytes e corta ao passar do limite.
+
+O `PROVIDER_TIMEOUT_MS` padrão (30 s) é maior que o `SHUTDOWN_TIMEOUT_MS` (8 s): uma inferência em andamento durante o desligamento pode ser cortada. A política de dreno de inferências fica para o E7/E16.
+
 Se a porta 5432 do host já estiver ocupada e o Compose subir com `POSTGRES_HOST_PORT=55432`, ajuste a porta no `DATABASE_URL` do `.env`. O `pnpm db:migrate` usa o `DATABASE_URL` do ambiente ou, na falta dele, o de `apps/gateway/.env`.
 
-## Demo do E2: tenant, chave e revogação
+## Chat completions: `POST /v1/chat/completions`
 
-Com o Compose `core` de pé, as migrations aplicadas e o gateway rodando (`pnpm dev`):
+A rota segue o contrato de `chat.completions` da OpenAI ([ADR 014](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/014-contrato-de-chat-completions.md)), autenticada pela mesma chave de tenant de `GET /v1/models`:
+
+```ts
+import OpenAI from 'openai';
+
+const client = new OpenAI({
+  baseURL: 'http://localhost:3000/v1',
+  apiKey: '<chave ptn_ do tenant>',
+});
+const completion = await client.chat.completions.create({
+  model: 'gpt-4o-mini',
+  messages: [{ role: 'user', content: 'Olá!' }],
+});
+```
+
+- **Campos aceitos:** `model`, `messages` (cada item com `role` `system`, `developer`, `user` ou `assistant`, `content` texto e `name` opcional), `stream` (só `false`), `temperature` (0 a 2), `top_p` (0 a 1), `max_tokens` (inteiro positivo), `stop` (texto ou lista de 1 a 4), `presence_penalty` e `frequency_penalty` (-2 a 2) e `user`. O `model` é repassado ao provedor e ecoado na resposta; o `id` (`chatcmpl-…`) e o `created` são gerados pelo gateway.
+- **Contrato fechado:** um campo fora da lista recebe `400` com `code: "unknown_parameter"` e `param` com o nome do campo (`tools`, `n`, `temprature`); `stream: true` recebe `400` com `code: "unsupported_parameter"` até o E5. Um campo inválido recebe `400` com `param` no caminho dele (`messages.0.content`, `temperature`). A chamada sem chave recebe `401` antes de qualquer validação do corpo.
+- **Falhas do provedor** ([ADR 015](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/015-limites-e-erros-do-provedor.md)): timeout → `504` `provider_timeout`; erro de rede, qualquer status `>= 400` do provedor ou resposta fora do formato → `502` `provider_error`. A mensagem é sempre genérica, o corpo do provedor nunca chega ao cliente, e o gateway não faz retry (o SDK faz, por padrão, 2 retries em `5xx`).
+- **Logs:** uma linha `inference completed` por chamada (`request_id`, `tenant_id`, `model`, `status`, `duration_ms`, tokens e `provider_request_id`, o id que o provedor deu à chamada) e uma `warn` `provider call failed` por falha do provedor (`failure_kind`, `provider_status`, `provider_error_code`). Nenhum log contém o prompt nem a resposta.
+
+```bash
+curl -s localhost:3000/v1/chat/completions -H 'authorization: Bearer <key>' -H 'content-type: application/json' \
+  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Olá!"}]}'
+# {"id":"chatcmpl-…","object":"chat.completion","created":…,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"…"},"finish_reason":"stop"}],"usage":{…}}
+
+curl -s localhost:3000/v1/chat/completions -H 'authorization: Bearer <key>' -H 'content-type: application/json' \
+  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Olá!"}],"tools":[]}'
+# {"error":{"message":"Unrecognized request argument supplied: tools","type":"invalid_request_error","param":"tools","code":"unknown_parameter"}}
+```
+
+Para ver o `502`, suba o gateway com `PROVIDER_BASE_URL=http://localhost:3001/scenarios/error=500/v1`; para o `504`, com `.../scenarios/error=timeout/v1` e um `PROVIDER_TIMEOUT_MS` baixo.
+
+## Demo de pronto: tenant, chave, chat e revogação
+
+Com o Compose `core` de pé, as migrations aplicadas e o gateway rodando (`pnpm dev`) com `PROVIDER_BASE_URL` apontando para o mock:
 
 ```bash
 pnpm --filter @portunus/gateway demo                          # http://localhost:3000
 pnpm --filter @portunus/gateway demo http://localhost:3100    # outra URL base
 ```
 
-O script usa o `ADMIN_API_KEY` de `apps/gateway/.env` (ou do ambiente) e faz, nesta ordem: cria um tenant com nome único, emite uma chave, chama `client.models.list()` pelo SDK oficial da OpenAI com essa chave, revoga a chave e repete a chamada, que agora recebe `AuthenticationError` (`401`, `invalid_api_key`). Cada passo imprime `PASS` ou `FAIL`, e o processo sai com código `1` no primeiro passo que falhar. A chave completa nunca é impressa, só o prefixo visível. Cada execução cria um tenant novo, porque ainda não existe rota para apagar tenants.
+O script usa o `ADMIN_API_KEY` de `apps/gateway/.env` (ou do ambiente) e faz, nesta ordem, cada passo com o SDK oficial da OpenAI configurado só com `baseURL` e `apiKey`:
+
+1. cria um tenant com nome único e emite uma chave;
+2. chama `client.models.list()` com essa chave (lista vazia até o E4);
+3. chama `client.chat.completions.create(...)` e imprime `id`, `model`, `finish_reason`, `usage` e o conteúdo da resposta do mock;
+4. repete a chamada com `temperature: 5` e imprime o `BadRequestError` (`400`, `param: "temperature"`);
+5. revoga a chave e repete `models.list()`, que agora recebe `AuthenticationError` (`401`, `invalid_api_key`).
+
+Cada passo imprime `PASS` ou `FAIL`, e o processo sai com código `1` no primeiro passo que falhar. A chave completa nunca é impressa, só o prefixo visível. Cada execução cria um tenant novo, porque ainda não existe rota para apagar tenants.
 
 O mesmo fluxo com `curl`:
 
@@ -86,6 +141,60 @@ curl -s localhost:3000/v1/models -H 'authorization: Bearer <key>'               
 curl -s -X DELETE localhost:3000/admin/tenants/<tenant_id>/api-keys/<key_id> -H "$ADMIN" -o /dev/null -w '%{http_code}\n'   # 204
 curl -s localhost:3000/v1/models -H 'authorization: Bearer <key>'                 # 401 invalid_api_key
 ```
+
+## Medição de overhead com k6
+
+O cenário [load-tests/chat-completions-overhead.js](./load-tests/chat-completions-overhead.js) envia o mesmo `POST /v1/chat/completions` direto ao mock e depois pelo gateway, em taxa de chegada constante (executor `constant-arrival-rate`), com aquecimento antes da janela medida, e imprime p50, p95, p99, req/s, taxa de erro e o overhead (gateway − direto) de cada percentil. O k6 roda pela imagem Docker oficial, na versão de `K6_IMAGE` do [infra/.env](./infra/.env), sem instalação local. O `setup()` do k6 cria um tenant e uma chave pela API de admin a cada execução.
+
+Com o Compose `core` de pé e as migrations aplicadas, suba o gateway em modo de produção, com o mock em latência fixa:
+
+```bash
+pnpm build
+cd apps/gateway
+NODE_ENV=production PROVIDER_BASE_URL=http://localhost:3001/scenarios/latency=50/v1 node --env-file-if-exists=.env dist/main.js > /tmp/gateway.log
+```
+
+Em outro terminal, na raiz:
+
+```bash
+ADMIN_API_KEY=$(grep ^ADMIN_API_KEY apps/gateway/.env | cut -d= -f2) pnpm load:overhead
+RATE=500 MEASURED_SECONDS=120 ADMIN_API_KEY=... pnpm load:overhead    # outra taxa e outra janela
+```
+
+| Variável           | Padrão                             | Para que serve                                                              |
+| ------------------ | ---------------------------------- | --------------------------------------------------------------------------- |
+| `ADMIN_API_KEY`    | obrigatória                        | A mesma do gateway; o `setup()` cria o tenant e a chave com ela             |
+| `RATE`             | `200`                              | Requisições iniciadas por segundo, em cada alvo                             |
+| `MOCK_LATENCY_MS`  | `50`                               | Latência fixa do mock; tem de ser a mesma do `PROVIDER_BASE_URL` do gateway |
+| `WARMUP_SECONDS`   | `15`                               | Aquecimento de cada alvo, fora das estatísticas                             |
+| `MEASURED_SECONDS` | `60`                               | Janela medida de cada alvo                                                  |
+| `GATEWAY_URL`      | `http://host.docker.internal:3000` | Gateway visto de dentro do container do k6                                  |
+| `MOCK_URL`         | `http://host.docker.internal:3001` | Mock visto de dentro do container do k6                                     |
+
+Se o gateway não estiver apontando para o mesmo cenário de latência, o `setup()` aborta com a URL esperada.
+
+A rodada só vale se os dois alvos tiverem respostas medidas, nenhum erro e nenhuma iteração descartada (`dropped_iterations`, sinal de VUs insuficientes). Caso contrário, o resumo imprime `invalid` com o motivo de cada alvo, no lugar de `met` ou `NOT met`, e os thresholds do k6 falham, então o comando sai com código diferente de zero. Um p95 calculado só sobre as respostas boas, ou sem nenhuma amostra do gateway, subestimaria o overhead.
+
+`host.docker.internal` só alcança o host no Docker Desktop (macOS e Windows). No Linux, o `host-gateway` aponta para o IP da bridge, e o mock e o gateway, publicados em `127.0.0.1`, não respondem nesse endereço: o `setup()` aborta. Nesse caso, rode a mesma imagem com a rede do host e aponte para `localhost` (não testado aqui, a medição de referência é em macOS):
+
+```bash
+docker run --rm --network host -v "$PWD/load-tests:/load-tests:ro" \
+  -e ADMIN_API_KEY=... -e GATEWAY_URL=http://localhost:3000 -e MOCK_URL=http://localhost:3001 \
+  "$(grep ^K6_IMAGE infra/.env | cut -d= -f2)" run /load-tests/chat-completions-overhead.js
+```
+
+Gerador, gateway, mock, Postgres e Redis dividem a mesma máquina: os números valem como comparação relativa, e a meta do [ARQUITETURA §13](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/ARQUITETURA.md) é overhead p95 < 20 ms.
+
+Medição de referência (2026-12-03; Apple M2 de 8 núcleos, 8 GiB, macOS 15.3, Node 22.23.5, Docker Desktop com Engine 29.7.2, k6 2.4.0; mock a 50 ms; 15 s de aquecimento e 60 s medidos por alvo; logs em `info`):
+
+| Taxa      | Direto p50 / p95 / p99 | Gateway p50 / p95 / p99 | Overhead p50 / p95 / p99 | Erros |
+| --------- | ---------------------- | ----------------------- | ------------------------ | ----- |
+| 200 req/s | 51,0 / 52,0 / 52,8 ms  | 52,2 / 53,9 / 57,3 ms   | 1,3 / 1,9 / 4,5 ms       | 0 %   |
+| 500 req/s | 50,8 / 51,9 / 52,9 ms  | 52,0 / 56,5 / 64,6 ms   | 1,2 / 4,6 / 11,8 ms      | 0 %   |
+
+A linha de 200 req/s é a rodada mediana de três (overhead p95 entre 1,7 e 2,2 ms). As duas metas do ARQUITETURA §13 medidas aqui são atingidas: overhead p95 < 20 ms e ≥ 500 req/s contra o mock.
+
+O ADR 008 previa comparar o `FastifyAdapter` com o adapter Express do Nest. Com o mesmo script, numa branch descartável (nunca mergeada), o Fastify ficou ~0,3 ms mais rápido no overhead p50 (1,2–1,3 contra 1,5 ms a 200 req/s) e empatou no p95; o detalhe está no [ADR 008](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/008-fastify-em-vez-de-express-no-nestjs.md).
 
 A lista completa de comandos está na seção 2 do [CLAUDE.md](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/CLAUDE.md), no repo setup.
 

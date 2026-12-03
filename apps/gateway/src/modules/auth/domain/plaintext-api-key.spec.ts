@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PlaintextApiKey } from './plaintext-api-key';
-import type { RandomSource } from './random-source';
+import type { RandomSource } from '../../../shared/domain/random-source';
 
 const SECRET_BYTES = 32;
 const ZERO_BYTES = new Uint8Array(SECRET_BYTES);

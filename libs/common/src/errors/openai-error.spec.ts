@@ -59,6 +59,50 @@ describe('OpenAI error factories', () => {
         code: 'service_unavailable',
       },
     ],
+    [
+      'unknown parameter',
+      openAiErrors.unknownParameter('messages.0.foo'),
+      400,
+      {
+        message: 'Unrecognized request argument supplied: messages.0.foo',
+        type: 'invalid_request_error',
+        param: 'messages.0.foo',
+        code: 'unknown_parameter',
+      },
+    ],
+    [
+      'unsupported parameter',
+      openAiErrors.unsupportedParameter('Streaming is not supported yet.', 'stream'),
+      400,
+      {
+        message: 'Streaming is not supported yet.',
+        type: 'invalid_request_error',
+        param: 'stream',
+        code: 'unsupported_parameter',
+      },
+    ],
+    [
+      'provider error',
+      openAiErrors.providerError(),
+      502,
+      {
+        message: 'The model provider failed to process your request.',
+        type: 'api_error',
+        param: null,
+        code: 'provider_error',
+      },
+    ],
+    [
+      'provider timeout',
+      openAiErrors.providerTimeout(),
+      504,
+      {
+        message: 'The model provider did not respond in time. Please retry your request.',
+        type: 'api_error',
+        param: null,
+        code: 'provider_timeout',
+      },
+    ],
   ])('builds a %s error', (_description, error, status, body) => {
     expect(error).toBeInstanceOf(OpenAiError);
     expect(error.status).toBe(status);

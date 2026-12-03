@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { API_KEY_PREFIX } from './api-key-prefix';
-import type { RandomSource } from './random-source';
+import type { RandomSource } from '../../../shared/domain/random-source';
 
 const SECRET_BYTES = 32;
 const SECRET_LENGTH = 43;

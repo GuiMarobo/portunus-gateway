@@ -1,5 +1,6 @@
 import { Controller, Get, Header, Module } from '@nestjs/common';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { Logger } from 'nestjs-pino';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp } from './app.factory';
 import {
@@ -102,6 +103,21 @@ describe('request logging', () => {
         res: { headers: { 'set-cookie': REDACTED } },
       },
     ]);
+    expect(logs.lines().filter((line) => line.includes('secret-marker'))).toEqual([]);
+  });
+
+  it('redacts the provider API key from any logged object', () => {
+    app.get(Logger).log({
+      PROVIDER_API_KEY: 'provider-top-level-secret-marker',
+      config: { PROVIDER_API_KEY: 'provider-nested-secret-marker' },
+    });
+
+    expect(logs.entries()).toContainEqual(
+      expect.objectContaining({
+        PROVIDER_API_KEY: REDACTED,
+        config: { PROVIDER_API_KEY: REDACTED },
+      }),
+    );
     expect(logs.lines().filter((line) => line.includes('secret-marker'))).toEqual([]);
   });
 
