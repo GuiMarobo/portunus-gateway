@@ -1,13 +1,17 @@
 import { type DynamicModule, Module } from '@nestjs/common';
 import { CLOCK, type Clock } from '../../shared/domain/clock';
+import { MONOTONIC_CLOCK, type MonotonicClock } from '../../shared/domain/monotonic-clock';
 import { RANDOM_SOURCE, type RandomSource } from '../../shared/domain/random-source';
 import { CryptoRandomSource } from '../../shared/infrastructure/crypto-random-source';
+import { PerformanceMonotonicClock } from '../../shared/infrastructure/performance-monotonic-clock';
 import { LLM_PROVIDER, type LlmProvider } from '../providers/domain/llm-provider';
 import { ProvidersModule } from '../providers/providers.module';
 import { CompleteChatUseCase } from './application/complete-chat.use-case';
 import { InferencePipeline } from './application/inference-pipeline';
 import { ProviderStage } from './application/provider.stage';
+import { INFERENCE_OBSERVER, type InferenceObserver } from './domain/inference-observer';
 import type { InferenceStage } from './domain/inference-stage';
+import { LoggedInferenceObserver } from './infrastructure/logged-inference-observer';
 import { ChatCompletionsController } from './presentation/chat-completions.controller';
 
 const INFERENCE_STAGES = Symbol('InferenceStages');
@@ -21,7 +25,9 @@ export class InferenceModule {
       controllers: [ChatCompletionsController],
       providers: [
         { provide: CLOCK, useValue: clock },
+        { provide: MONOTONIC_CLOCK, useClass: PerformanceMonotonicClock },
         { provide: RANDOM_SOURCE, useClass: CryptoRandomSource },
+        { provide: INFERENCE_OBSERVER, useClass: LoggedInferenceObserver },
         {
           provide: INFERENCE_STAGES,
           useFactory: (provider: LlmProvider): readonly InferenceStage[] => [
@@ -36,9 +42,14 @@ export class InferenceModule {
         },
         {
           provide: CompleteChatUseCase,
-          useFactory: (pipeline: InferencePipeline, clock: Clock, random: RandomSource) =>
-            new CompleteChatUseCase(pipeline, clock, random),
-          inject: [InferencePipeline, CLOCK, RANDOM_SOURCE],
+          useFactory: (
+            pipeline: InferencePipeline,
+            clock: Clock,
+            monotonicClock: MonotonicClock,
+            random: RandomSource,
+            observer: InferenceObserver,
+          ) => new CompleteChatUseCase(pipeline, clock, monotonicClock, random, observer),
+          inject: [InferencePipeline, CLOCK, MONOTONIC_CLOCK, RANDOM_SOURCE, INFERENCE_OBSERVER],
         },
       ],
       exports: [CompleteChatUseCase],

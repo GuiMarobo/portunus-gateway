@@ -4,9 +4,19 @@ import type {
   ProviderCallContext,
   ProviderCompletion,
 } from '../../providers/domain/llm-provider';
+import { ProviderInvalidResponseError } from '../../providers/domain/provider-invalid-response.error';
+import { ProviderNetworkError } from '../../providers/domain/provider-network.error';
 import { ProviderStatusError } from '../../providers/domain/provider-status.error';
+import { ProviderTimeoutError } from '../../providers/domain/provider-timeout.error';
+import type { ProviderError } from '../../providers/domain/provider.error';
 import type { ChatRequest } from '../domain/chat-request';
 import type { InferenceContext } from '../domain/inference-context';
+import type {
+  CompletedInference,
+  FailedProviderCall,
+  InferenceObserver,
+} from '../domain/inference-observer';
+import type { MonotonicClock } from '../../../shared/domain/monotonic-clock';
 import { FixedClock } from '../../../testing/fixed-clock';
 import { CompleteChatUseCase } from './complete-chat.use-case';
 import { InferencePipeline } from './inference-pipeline';
@@ -58,11 +68,44 @@ class FakeProvider implements LlmProvider {
   }
 }
 
-function completeChat(provider: LlmProvider): CompleteChatUseCase {
+const PIPELINE_STARTED_AT_MS = 1000.25;
+const PIPELINE_FINISHED_AT_MS = 1250.75;
+
+class SteppingMonotonicClock implements MonotonicClock {
+  private readonly readings = [PIPELINE_STARTED_AT_MS, PIPELINE_FINISHED_AT_MS];
+
+  nowMs(): number {
+    const reading = this.readings.shift();
+    if (reading === undefined) {
+      throw new Error('monotonic clock read more than twice');
+    }
+    return reading;
+  }
+}
+
+class RecordingObserver implements InferenceObserver {
+  readonly completions: CompletedInference[] = [];
+  readonly providerFailures: FailedProviderCall[] = [];
+
+  completed(inference: CompletedInference): void {
+    this.completions.push(inference);
+  }
+
+  providerFailed(failure: FailedProviderCall): void {
+    this.providerFailures.push(failure);
+  }
+}
+
+function completeChat(
+  provider: LlmProvider,
+  observer: InferenceObserver = new RecordingObserver(),
+): CompleteChatUseCase {
   return new CompleteChatUseCase(
     new InferencePipeline([new ProviderStage(provider)]),
     new FixedClock(NOW),
+    new SteppingMonotonicClock(),
     fixedRandom,
+    observer,
   );
 }
 
@@ -82,12 +125,69 @@ describe('CompleteChatUseCase', () => {
     });
   });
 
-  it('propagates the provider domain error as is, with no HTTP translation', async () => {
-    const upstreamFailure = new ProviderStatusError(503, 'server_overloaded');
-    const provider = new FakeProvider(() => Promise.reject(upstreamFailure));
+  it('reports one completed inference with the requested model, tokens, provider id and monotonic duration', async () => {
+    const provider = new FakeProvider(() => Promise.resolve(PROVIDER_ANSWER));
+    const observer = new RecordingObserver();
 
-    await expect(completeChat(provider).execute(CONTEXT)).rejects.toBe(upstreamFailure);
+    await completeChat(provider, observer).execute(CONTEXT);
+
+    expect(observer.completions).toEqual([
+      {
+        model: 'gpt-4o',
+        durationMs: 250.5,
+        promptTokens: 12,
+        completionTokens: 5,
+        providerRequestId: 'provider-req-1',
+      },
+    ]);
   });
+
+  it.each<
+    [
+      string,
+      ProviderError,
+      Pick<FailedProviderCall, 'failureKind' | 'providerStatus' | 'providerErrorCode'>,
+    ]
+  >([
+    [
+      'an error status with its error code',
+      new ProviderStatusError(503, 'server_overloaded'),
+      { failureKind: 'http_status', providerStatus: 503, providerErrorCode: 'server_overloaded' },
+    ],
+    [
+      'an error status without an error code',
+      new ProviderStatusError(500, undefined),
+      { failureKind: 'http_status', providerStatus: 500, providerErrorCode: undefined },
+    ],
+    [
+      'a timeout',
+      new ProviderTimeoutError(),
+      { failureKind: 'timeout', providerStatus: undefined, providerErrorCode: undefined },
+    ],
+    [
+      'an invalid response',
+      new ProviderInvalidResponseError(),
+      { failureKind: 'invalid_response', providerStatus: undefined, providerErrorCode: undefined },
+    ],
+    [
+      'a network failure',
+      new ProviderNetworkError(),
+      { failureKind: 'network', providerStatus: undefined, providerErrorCode: undefined },
+    ],
+  ])(
+    'reports a provider failure on %s and propagates the domain error untranslated',
+    async (_case, upstreamFailure, classification) => {
+      const provider = new FakeProvider(() => Promise.reject(upstreamFailure));
+      const observer = new RecordingObserver();
+
+      await expect(completeChat(provider, observer).execute(CONTEXT)).rejects.toBe(upstreamFailure);
+
+      expect(observer.providerFailures).toEqual([
+        { model: 'gpt-4o', durationMs: 250.5, ...classification },
+      ]);
+      expect(observer.completions).toEqual([]);
+    },
+  );
 
   it('hands the provider the request with the tenant, the request id and the abort signal', async () => {
     const provider = new FakeProvider(() => Promise.resolve(PROVIDER_ANSWER));

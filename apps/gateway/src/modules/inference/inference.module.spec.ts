@@ -3,7 +3,9 @@ import { NestFactory } from '@nestjs/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { GatewayConfig } from '../../gateway-config';
 import { GatewayConfigModule } from '../../gateway-config.module';
+import { LoggingModule } from '../../logging.module';
 import { FixedClock } from '../../testing/fixed-clock';
+import { MemoryLogDestination } from '../../testing/memory-log-destination';
 import { testEnvironment } from '../../testing/test-environment';
 import { ProviderNetworkError } from '../providers/domain/provider-network.error';
 import { CompleteChatUseCase } from './application/complete-chat.use-case';
@@ -11,10 +13,12 @@ import type { InferenceContext } from './domain/inference-context';
 import { InferenceModule } from './inference.module';
 
 const NOW = new Date('2026-12-02T10:00:00.000Z');
+const config = new GatewayConfig(testEnvironment());
 
 @Module({
   imports: [
-    GatewayConfigModule.register(new GatewayConfig(testEnvironment())),
+    GatewayConfigModule.register(config),
+    LoggingModule.register(config, new MemoryLogDestination()),
     InferenceModule.register(new FixedClock(NOW)),
   ],
 })
