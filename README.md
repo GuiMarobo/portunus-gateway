@@ -2,7 +2,7 @@
 
 Gateway compatível com a API da OpenAI que fica entre as aplicações e os provedores de LLM, concentrando num único ponto o controle de custo, cache, limites, resiliência, observabilidade e avaliação de qualidade. É um projeto de aprendizado: o objetivo é construir, passo a passo e com cada decisão registrada, o tipo de sistema que um dev pleno encontra em produção. O porquê está em [CONTEXT.md](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/CONTEXT.md), o como em [ARQUITETURA.md](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/ARQUITETURA.md) e o andamento em [ROADMAP.md](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/ROADMAP.md), todos no repo [portunus-gateway-setup](https://github.com/GuiMarobo/portunus-gateway-setup), que guarda a documentação de apoio, as specs e as instruções do agente.
 
-> **Estado atual (E2 concluído):** monorepo, ferramental de qualidade, CI, o **provedor mock** ([apps/mock-provider](./apps/mock-provider/README.md)), que imita a API da OpenAI com respostas determinísticas e falhas sob demanda, e um gateway com **tenants, chaves de API e autenticação**. O operador cria tenants e emite e revoga chaves pelas rotas `/admin`, protegidas por uma credencial própria. As aplicações autenticam com `Authorization: Bearer <chave>` pelo SDK oficial da OpenAI, e a primeira rota protegida é `GET /v1/models`, que ainda devolve uma lista vazia. Ainda não há rota de inferência no gateway; ela chega no E3.
+> **Estado atual (E3 concluído):** monorepo, ferramental de qualidade, CI, o **provedor mock** ([apps/mock-provider](./apps/mock-provider/README.md)), que imita a API da OpenAI com respostas determinísticas e falhas sob demanda, e um gateway com **tenants, chaves de API e autenticação** (E2) e a primeira rota de inferência, **`POST /v1/chat/completions`** (E3). Um app com o SDK oficial da OpenAI, trocando só `baseURL` e `apiKey`, recebe pelo gateway a resposta do mock; um corpo inválido recebe `400` com `error.param` apontando o campo; uma falha do provedor vira `502` (`provider_error`) ou `504` (`provider_timeout`). O provedor upstream ainda é sempre o mock; aliases, custo e provedores reais chegam no E4, e streaming no E5.
 
 ## Pré-requisitos
 
@@ -78,16 +78,58 @@ O `PROVIDER_TIMEOUT_MS` padrão (30 s) é maior que o `SHUTDOWN_TIMEOUT_MS` (8 s
 
 Se a porta 5432 do host já estiver ocupada e o Compose subir com `POSTGRES_HOST_PORT=55432`, ajuste a porta no `DATABASE_URL` do `.env`. O `pnpm db:migrate` usa o `DATABASE_URL` do ambiente ou, na falta dele, o de `apps/gateway/.env`.
 
-## Demo do E2: tenant, chave e revogação
+## Chat completions: `POST /v1/chat/completions`
 
-Com o Compose `core` de pé, as migrations aplicadas e o gateway rodando (`pnpm dev`):
+A rota segue o contrato de `chat.completions` da OpenAI ([ADR 014](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/014-contrato-de-chat-completions.md)), autenticada pela mesma chave de tenant de `GET /v1/models`:
+
+```ts
+import OpenAI from 'openai';
+
+const client = new OpenAI({
+  baseURL: 'http://localhost:3000/v1',
+  apiKey: '<chave ptn_ do tenant>',
+});
+const completion = await client.chat.completions.create({
+  model: 'gpt-4o-mini',
+  messages: [{ role: 'user', content: 'Olá!' }],
+});
+```
+
+- **Campos aceitos:** `model`, `messages` (cada item com `role` `system`, `developer`, `user` ou `assistant`, `content` texto e `name` opcional), `stream` (só `false`), `temperature` (0 a 2), `top_p` (0 a 1), `max_tokens` (inteiro positivo), `stop` (texto ou lista de 1 a 4), `presence_penalty` e `frequency_penalty` (-2 a 2) e `user`. O `model` é repassado ao provedor e ecoado na resposta; o `id` (`chatcmpl-…`) e o `created` são gerados pelo gateway.
+- **Contrato fechado:** um campo fora da lista recebe `400` com `code: "unknown_parameter"` e `param` com o nome do campo (`tools`, `n`, `temprature`); `stream: true` recebe `400` com `code: "unsupported_parameter"` até o E5. Um campo inválido recebe `400` com `param` no caminho dele (`messages.0.content`, `temperature`). A chamada sem chave recebe `401` antes de qualquer validação do corpo.
+- **Falhas do provedor** ([ADR 015](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/015-limites-e-erros-do-provedor.md)): timeout → `504` `provider_timeout`; erro de rede, qualquer status `>= 400` do provedor ou resposta fora do formato → `502` `provider_error`. A mensagem é sempre genérica, o corpo do provedor nunca chega ao cliente, e o gateway não faz retry (o SDK faz, por padrão, 2 retries em `5xx`).
+- **Logs:** uma linha `inference completed` por chamada (`request_id`, `tenant_id`, `model`, `status`, `duration_ms`, tokens e `provider_request_id`, o id que o provedor deu à chamada) e uma `warn` `provider call failed` por falha do provedor (`failure_kind`, `provider_status`, `provider_error_code`). Nenhum log contém o prompt nem a resposta.
+
+```bash
+curl -s localhost:3000/v1/chat/completions -H 'authorization: Bearer <key>' -H 'content-type: application/json' \
+  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Olá!"}]}'
+# {"id":"chatcmpl-…","object":"chat.completion","created":…,"model":"gpt-4o-mini","choices":[{"index":0,"message":{"role":"assistant","content":"…"},"finish_reason":"stop"}],"usage":{…}}
+
+curl -s localhost:3000/v1/chat/completions -H 'authorization: Bearer <key>' -H 'content-type: application/json' \
+  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Olá!"}],"tools":[]}'
+# {"error":{"message":"Unrecognized request argument supplied: tools","type":"invalid_request_error","param":"tools","code":"unknown_parameter"}}
+```
+
+Para ver o `502`, suba o gateway com `PROVIDER_BASE_URL=http://localhost:3001/scenarios/error=500/v1`; para o `504`, com `.../scenarios/error=timeout/v1` e um `PROVIDER_TIMEOUT_MS` baixo.
+
+## Demo de pronto: tenant, chave, chat e revogação
+
+Com o Compose `core` de pé, as migrations aplicadas e o gateway rodando (`pnpm dev`) com `PROVIDER_BASE_URL` apontando para o mock:
 
 ```bash
 pnpm --filter @portunus/gateway demo                          # http://localhost:3000
 pnpm --filter @portunus/gateway demo http://localhost:3100    # outra URL base
 ```
 
-O script usa o `ADMIN_API_KEY` de `apps/gateway/.env` (ou do ambiente) e faz, nesta ordem: cria um tenant com nome único, emite uma chave, chama `client.models.list()` pelo SDK oficial da OpenAI com essa chave, revoga a chave e repete a chamada, que agora recebe `AuthenticationError` (`401`, `invalid_api_key`). Cada passo imprime `PASS` ou `FAIL`, e o processo sai com código `1` no primeiro passo que falhar. A chave completa nunca é impressa, só o prefixo visível. Cada execução cria um tenant novo, porque ainda não existe rota para apagar tenants.
+O script usa o `ADMIN_API_KEY` de `apps/gateway/.env` (ou do ambiente) e faz, nesta ordem, cada passo com o SDK oficial da OpenAI configurado só com `baseURL` e `apiKey`:
+
+1. cria um tenant com nome único e emite uma chave;
+2. chama `client.models.list()` com essa chave (lista vazia até o E4);
+3. chama `client.chat.completions.create(...)` e imprime `id`, `model`, `finish_reason`, `usage` e o conteúdo da resposta do mock;
+4. repete a chamada com `temperature: 5` e imprime o `BadRequestError` (`400`, `param: "temperature"`);
+5. revoga a chave e repete `models.list()`, que agora recebe `AuthenticationError` (`401`, `invalid_api_key`).
+
+Cada passo imprime `PASS` ou `FAIL`, e o processo sai com código `1` no primeiro passo que falhar. A chave completa nunca é impressa, só o prefixo visível. Cada execução cria um tenant novo, porque ainda não existe rota para apagar tenants.
 
 O mesmo fluxo com `curl`:
 
@@ -151,6 +193,8 @@ Medição de referência (2026-12-03; Apple M2 de 8 núcleos, 8 GiB, macOS 15.3,
 | 500 req/s | 50,8 / 51,9 / 52,9 ms  | 52,0 / 56,5 / 64,6 ms   | 1,2 / 4,6 / 11,8 ms      | 0 %   |
 
 A linha de 200 req/s é a rodada mediana de três (overhead p95 entre 1,7 e 2,2 ms). As duas metas do ARQUITETURA §13 medidas aqui são atingidas: overhead p95 < 20 ms e ≥ 500 req/s contra o mock.
+
+O ADR 008 previa comparar o `FastifyAdapter` com o adapter Express do Nest. Com o mesmo script, numa branch descartável (nunca mergeada), o Fastify ficou ~0,3 ms mais rápido no overhead p50 (1,2–1,3 contra 1,5 ms a 200 req/s) e empatou no p95; o detalhe está no [ADR 008](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/008-fastify-em-vez-de-express-no-nestjs.md).
 
 A lista completa de comandos está na seção 2 do [CLAUDE.md](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/CLAUDE.md), no repo setup.
 
