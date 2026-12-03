@@ -18,6 +18,8 @@ const CONFIGURATION_ENTRY_POINTS = [
   'libs/database/drizzle.config.ts',
 ];
 
+const K6_SCRIPTS = ['load-tests/**/*.js'];
+
 const NETWORK_GLOBALS_RESTRICTION = [
   'error',
   {
@@ -63,6 +65,13 @@ export default defineConfig(
         'error',
         { allowWithDecorator: true, allowConstructorOnly: true },
       ],
+    },
+  },
+  {
+    files: K6_SCRIPTS,
+    extends: [tseslint.configs.disableTypeChecked],
+    languageOptions: {
+      globals: { __ENV: 'readonly' },
     },
   },
   {

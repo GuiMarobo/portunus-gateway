@@ -100,6 +100,46 @@ curl -s -X DELETE localhost:3000/admin/tenants/<tenant_id>/api-keys/<key_id> -H 
 curl -s localhost:3000/v1/models -H 'authorization: Bearer <key>'                 # 401 invalid_api_key
 ```
 
+## Medição de overhead com k6
+
+O cenário [load-tests/chat-completions-overhead.js](./load-tests/chat-completions-overhead.js) envia o mesmo `POST /v1/chat/completions` direto ao mock e depois pelo gateway, em taxa de chegada constante (executor `constant-arrival-rate`), com aquecimento antes da janela medida, e imprime p50, p95, p99, req/s, taxa de erro e o overhead (gateway − direto) de cada percentil. O k6 roda pela imagem Docker oficial, na versão de `K6_IMAGE` do [infra/.env](./infra/.env), sem instalação local. O `setup()` do k6 cria um tenant e uma chave pela API de admin a cada execução.
+
+Com o Compose `core` de pé e as migrations aplicadas, suba o gateway em modo de produção, com o mock em latência fixa:
+
+```bash
+pnpm build
+cd apps/gateway
+NODE_ENV=production PROVIDER_BASE_URL=http://localhost:3001/scenarios/latency=50/v1 node --env-file-if-exists=.env dist/main.js > /tmp/gateway.log
+```
+
+Em outro terminal, na raiz:
+
+```bash
+ADMIN_API_KEY=$(grep ^ADMIN_API_KEY apps/gateway/.env | cut -d= -f2) pnpm load:overhead
+RATE=500 MEASURED_SECONDS=120 ADMIN_API_KEY=... pnpm load:overhead    # outra taxa e outra janela
+```
+
+| Variável           | Padrão                             | Para que serve                                                              |
+| ------------------ | ---------------------------------- | --------------------------------------------------------------------------- |
+| `ADMIN_API_KEY`    | obrigatória                        | A mesma do gateway; o `setup()` cria o tenant e a chave com ela             |
+| `RATE`             | `200`                              | Requisições iniciadas por segundo, em cada alvo                             |
+| `MOCK_LATENCY_MS`  | `50`                               | Latência fixa do mock; tem de ser a mesma do `PROVIDER_BASE_URL` do gateway |
+| `WARMUP_SECONDS`   | `15`                               | Aquecimento de cada alvo, fora das estatísticas                             |
+| `MEASURED_SECONDS` | `60`                               | Janela medida de cada alvo                                                  |
+| `GATEWAY_URL`      | `http://host.docker.internal:3000` | Gateway visto de dentro do container do k6                                  |
+| `MOCK_URL`         | `http://host.docker.internal:3001` | Mock visto de dentro do container do k6                                     |
+
+Se o gateway não estiver apontando para o mesmo cenário de latência, o `setup()` aborta com a URL esperada. Gerador, gateway, mock, Postgres e Redis dividem a mesma máquina: os números valem como comparação relativa, e a meta do [ARQUITETURA §13](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/ARQUITETURA.md) é overhead p95 < 20 ms.
+
+Medição de referência (2026-12-03; Apple M2 de 8 núcleos, 8 GiB, macOS 15.3, Node 22.23.5, Docker Desktop com Engine 29.7.2, k6 2.4.0; mock a 50 ms; 15 s de aquecimento e 60 s medidos por alvo; logs em `info`):
+
+| Taxa      | Direto p50 / p95 / p99 | Gateway p50 / p95 / p99 | Overhead p50 / p95 / p99 | Erros |
+| --------- | ---------------------- | ----------------------- | ------------------------ | ----- |
+| 200 req/s | 51,0 / 52,0 / 52,8 ms  | 52,2 / 53,9 / 57,3 ms   | 1,3 / 1,9 / 4,5 ms       | 0 %   |
+| 500 req/s | 50,8 / 51,9 / 52,9 ms  | 52,0 / 56,5 / 64,6 ms   | 1,2 / 4,6 / 11,8 ms      | 0 %   |
+
+A linha de 200 req/s é a rodada mediana de três (overhead p95 entre 1,7 e 2,2 ms). As duas metas do ARQUITETURA §13 medidas aqui são atingidas: overhead p95 < 20 ms e ≥ 500 req/s contra o mock.
+
 A lista completa de comandos está na seção 2 do [CLAUDE.md](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/CLAUDE.md), no repo setup.
 
 ## CI e proteção da `main`

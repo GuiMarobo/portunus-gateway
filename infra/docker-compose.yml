@@ -48,6 +48,23 @@ services:
     ports:
       - '127.0.0.1:${MOCK_HOST_PORT:-3001}:3001'
 
+  k6:
+    image: ${K6_IMAGE:?K6_IMAGE must be set in infra/.env}
+    profiles: [load]
+    command: ['run', '/load-tests/chat-completions-overhead.js']
+    environment:
+      - ADMIN_API_KEY
+      - GATEWAY_URL
+      - MOCK_URL
+      - MOCK_LATENCY_MS
+      - RATE
+      - WARMUP_SECONDS
+      - MEASURED_SECONDS
+    extra_hosts:
+      - 'host.docker.internal:host-gateway'
+    volumes:
+      - ../load-tests:/load-tests:ro
+
 volumes:
   postgres-data:
   redis-data:

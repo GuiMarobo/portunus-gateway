@@ -15,7 +15,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "db:generate": "pnpm --filter @portunus/database db:generate",
-    "db:migrate": "pnpm --filter @portunus/database db:migrate"
+    "db:migrate": "pnpm --filter @portunus/database db:migrate",
+    "load:overhead": "docker compose -f infra/docker-compose.yml run --rm k6"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
