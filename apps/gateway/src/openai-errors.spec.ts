@@ -19,7 +19,7 @@ const LOOPBACK = '127.0.0.1';
 const EPHEMERAL_PORT = 0;
 const ERROR_LEVEL = 50;
 const MALFORMED_JSON = '{"name": "secret-body-marker"';
-const BODY_LIMIT_BYTES = 1024 * 1024;
+const BODY_LIMIT_BYTES = 1024;
 const OVERSIZED_JSON = JSON.stringify('a'.repeat(BODY_LIMIT_BYTES));
 const INTERNAL_FAILURE = 'connection to storage refused: internal-detail-marker';
 const DATABASE_DOWN = 'connect ECONNREFUSED 10.0.0.5:5432';
@@ -77,9 +77,13 @@ describe('errors in the OpenAI format', () => {
   let baseUrl: string;
 
   beforeAll(async () => {
-    app = await createApp(testEnvironment({ LOG_LEVEL: 'info' }), logs, {
-      additionalModules: [ProbeModule],
-    });
+    app = await createApp(
+      testEnvironment({ LOG_LEVEL: 'info', CHAT_BODY_LIMIT_BYTES: String(BODY_LIMIT_BYTES) }),
+      logs,
+      {
+        additionalModules: [ProbeModule],
+      },
+    );
     await app.listen(EPHEMERAL_PORT, LOOPBACK);
     baseUrl = await app.getUrl();
   });

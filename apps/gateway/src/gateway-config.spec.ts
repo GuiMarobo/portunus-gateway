@@ -47,6 +47,7 @@ describe('gateway configuration', () => {
         PROVIDER_BASE_URL: UNREACHABLE_PROVIDER_BASE_URL,
         PROVIDER_API_KEY: TEST_PROVIDER_API_KEY,
         PROVIDER_TIMEOUT_MS: 30000,
+        CHAT_BODY_LIMIT_BYTES: 1_048_576,
       },
     ],
     [
@@ -96,6 +97,8 @@ describe('gateway configuration', () => {
     ],
     [{ PROVIDER_TIMEOUT_MS: '100' }, { PROVIDER_TIMEOUT_MS: 100 }],
     [{ PROVIDER_TIMEOUT_MS: '300000' }, { PROVIDER_TIMEOUT_MS: 300_000 }],
+    [{ CHAT_BODY_LIMIT_BYTES: '1024' }, { CHAT_BODY_LIMIT_BYTES: 1024 }],
+    [{ CHAT_BODY_LIMIT_BYTES: '16777216' }, { CHAT_BODY_LIMIT_BYTES: 16_777_216 }],
     [
       { LOG_LEVEL: 'silent', LOG_PRETTY: 'true' },
       { LOG_LEVEL: 'silent', LOG_PRETTY: true },
@@ -190,6 +193,10 @@ describe('gateway configuration', () => {
     ['PROVIDER_TIMEOUT_MS', '99'],
     ['PROVIDER_TIMEOUT_MS', '300001'],
     ['PROVIDER_TIMEOUT_MS', 'abc'],
+    ['CHAT_BODY_LIMIT_BYTES', '1023'],
+    ['CHAT_BODY_LIMIT_BYTES', '16777217'],
+    ['CHAT_BODY_LIMIT_BYTES', '2048.5'],
+    ['CHAT_BODY_LIMIT_BYTES', '1MiB'],
   ])('refuses to build the application when %s is %j', async (variable, value) => {
     const error = await rejectionOf(
       createApp(testEnvironment({ [variable]: value }), new MemoryLogDestination()),

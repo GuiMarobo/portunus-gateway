@@ -20,7 +20,11 @@ export async function createApp(
   const destination = await resolveLogDestination(config, logDestination);
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule.register(config, destination, options),
-    new FastifyAdapter({ logger: false, genReqId: requestIdFromHeaders }),
+    new FastifyAdapter({
+      logger: false,
+      genReqId: requestIdFromHeaders,
+      bodyLimit: config.CHAT_BODY_LIMIT_BYTES,
+    }),
     { bufferLogs: true },
   );
   app.useLogger(app.get(Logger));

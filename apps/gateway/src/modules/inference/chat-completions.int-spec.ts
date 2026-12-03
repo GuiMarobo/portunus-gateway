@@ -28,6 +28,9 @@ const INVALID_REQUEST_ERROR = 'invalid_request_error';
 const ERROR_LEVEL = 50;
 const SHORT_PROVIDER_TIMEOUT_MS = '200';
 const PROMPT_MARKER = 'PROMPT-MARKER-07c1';
+const LOW_BODY_LIMIT_BYTES = 2048;
+const MOCK_LATENCY_MS = 1000;
+const TWO_BYTE_CHARACTER = 'é';
 
 const PROVIDER_ERROR = {
   message: 'The model provider failed to process your request.',
@@ -47,6 +50,32 @@ const MINIMAL_REQUEST = {
   model: 'gpt-4o-mini',
   messages: [{ role: 'user' as const, content: 'Hello through the gateway' }],
 };
+
+const BODY_TOO_LARGE = {
+  error: {
+    message: 'Your request body is too large.',
+    type: INVALID_REQUEST_ERROR,
+    param: null,
+    code: null,
+  },
+};
+
+function chatBody(content: string): string {
+  return JSON.stringify({ ...MINIMAL_REQUEST, messages: [{ role: 'user', content }] });
+}
+
+function asciiChatBodyOfBytes(bytes: number): string {
+  return chatBody('a'.repeat(bytes - Buffer.byteLength(chatBody(''))));
+}
+
+function chunkedStreamOf(body: string): ReadableStream<Uint8Array> {
+  return new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(body));
+      controller.close();
+    },
+  });
+}
 
 describe('POST /v1/chat/completions', () => {
   let infrastructure: TestInfrastructure | undefined;
@@ -227,6 +256,75 @@ describe('POST /v1/chat/completions', () => {
     expect(error).toMatchObject({
       status: 401,
       error: { type: INVALID_REQUEST_ERROR, code: 'invalid_api_key' },
+    });
+  });
+
+  describe('with a low body limit', () => {
+    let limitedApp: NestFastifyApplication | undefined;
+    let limitedUrl: string;
+
+    beforeAll(async () => {
+      limitedApp = await createApp(
+        environmentWith({
+          CHAT_BODY_LIMIT_BYTES: String(LOW_BODY_LIMIT_BYTES),
+          PROVIDER_BASE_URL: mockProviderBaseUrl(`latency=${String(MOCK_LATENCY_MS)}`),
+        }),
+        logs,
+      );
+      await limitedApp.listen(EPHEMERAL_PORT, LOOPBACK);
+      limitedUrl = `${await limitedApp.getUrl()}/v1/chat/completions`;
+    });
+
+    afterAll(async () => {
+      await limitedApp?.close();
+    });
+
+    async function timedChatPost(
+      body: string | ReadableStream<Uint8Array>,
+      authorization: Record<string, string> = { authorization: `Bearer ${tenantKey}` },
+    ): Promise<{ status: number; body: unknown; elapsedMs: number }> {
+      const startedAt = performance.now();
+      const response = await fetch(limitedUrl, {
+        method: 'POST',
+        headers: { ...authorization, 'content-type': 'application/json' },
+        body,
+        duplex: 'half',
+      });
+      const parsed: unknown = await response.json();
+      return { status: response.status, body: parsed, elapsedMs: performance.now() - startedAt };
+    }
+
+    it('forwards a body of exactly the limit to the provider', async () => {
+      const result = await timedChatPost(asciiChatBodyOfBytes(LOW_BODY_LIMIT_BYTES));
+
+      expect(result.status).toBe(200);
+      expect(result.body).toMatchObject({ object: 'chat.completion' });
+      expect(result.elapsedMs).toBeGreaterThanOrEqual(MOCK_LATENCY_MS);
+    });
+
+    it.each<[string, () => string | ReadableStream<Uint8Array>]>([
+      ['one byte above the limit', () => asciiChatBodyOfBytes(LOW_BODY_LIMIT_BYTES + 1)],
+      [
+        'under the limit in characters but above it in UTF-8 bytes',
+        () => chatBody(TWO_BYTE_CHARACTER.repeat(LOW_BODY_LIMIT_BYTES / 2)),
+      ],
+      [
+        'above the limit and chunked, without content-length',
+        () => chunkedStreamOf(asciiChatBodyOfBytes(LOW_BODY_LIMIT_BYTES + 1)),
+      ],
+    ])('rejects a body %s with 413 before calling the provider', async (_case, body) => {
+      const result = await timedChatPost(body());
+
+      expect(result.status).toBe(413);
+      expect(result.body).toEqual(BODY_TOO_LARGE);
+      expect(result.elapsedMs).toBeLessThan(MOCK_LATENCY_MS);
+    });
+
+    it('reads the body before authenticating: an oversized body without a key gets 413, not 401', async () => {
+      const result = await timedChatPost(asciiChatBodyOfBytes(LOW_BODY_LIMIT_BYTES + 1), {});
+
+      expect(result.status).toBe(413);
+      expect(result.body).toEqual(BODY_TOO_LARGE);
     });
   });
 
