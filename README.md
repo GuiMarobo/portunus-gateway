@@ -129,7 +129,19 @@ RATE=500 MEASURED_SECONDS=120 ADMIN_API_KEY=... pnpm load:overhead    # outra ta
 | `GATEWAY_URL`      | `http://host.docker.internal:3000` | Gateway visto de dentro do container do k6                                  |
 | `MOCK_URL`         | `http://host.docker.internal:3001` | Mock visto de dentro do container do k6                                     |
 
-Se o gateway não estiver apontando para o mesmo cenário de latência, o `setup()` aborta com a URL esperada. Gerador, gateway, mock, Postgres e Redis dividem a mesma máquina: os números valem como comparação relativa, e a meta do [ARQUITETURA §13](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/ARQUITETURA.md) é overhead p95 < 20 ms.
+Se o gateway não estiver apontando para o mesmo cenário de latência, o `setup()` aborta com a URL esperada.
+
+A rodada só vale se os dois alvos tiverem respostas medidas, nenhum erro e nenhuma iteração descartada (`dropped_iterations`, sinal de VUs insuficientes). Caso contrário, o resumo imprime `invalid` com o motivo de cada alvo, no lugar de `met` ou `NOT met`, e os thresholds do k6 falham, então o comando sai com código diferente de zero. Um p95 calculado só sobre as respostas boas, ou sem nenhuma amostra do gateway, subestimaria o overhead.
+
+`host.docker.internal` só alcança o host no Docker Desktop (macOS e Windows). No Linux, o `host-gateway` aponta para o IP da bridge, e o mock e o gateway, publicados em `127.0.0.1`, não respondem nesse endereço: o `setup()` aborta. Nesse caso, rode a mesma imagem com a rede do host e aponte para `localhost` (não testado aqui, a medição de referência é em macOS):
+
+```bash
+docker run --rm --network host -v "$PWD/load-tests:/load-tests:ro" \
+  -e ADMIN_API_KEY=... -e GATEWAY_URL=http://localhost:3000 -e MOCK_URL=http://localhost:3001 \
+  "$(grep ^K6_IMAGE infra/.env | cut -d= -f2)" run /load-tests/chat-completions-overhead.js
+```
+
+Gerador, gateway, mock, Postgres e Redis dividem a mesma máquina: os números valem como comparação relativa, e a meta do [ARQUITETURA §13](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/ARQUITETURA.md) é overhead p95 < 20 ms.
 
 Medição de referência (2026-12-03; Apple M2 de 8 núcleos, 8 GiB, macOS 15.3, Node 22.23.5, Docker Desktop com Engine 29.7.2, k6 2.4.0; mock a 50 ms; 15 s de aquecimento e 60 s medidos por alvo; logs em `info`):
 

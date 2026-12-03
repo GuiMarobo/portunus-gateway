@@ -1,6 +1,7 @@
 import exec from 'k6/execution';
 import http from 'k6/http';
 import { Counter, Rate, Trend } from 'k6/metrics';
+import { judgeOverhead } from './overhead-verdict.js';
 
 const GATEWAY_URL = __ENV.GATEWAY_URL || 'http://host.docker.internal:3000';
 const MOCK_URL = __ENV.MOCK_URL || 'http://host.docker.internal:3001';
@@ -77,8 +78,12 @@ export const options = {
   scenarios: scenariosInSequence(),
   summaryTrendStats: ['p(50)', 'p(95)', 'p(99)', 'max', 'count'],
   thresholds: {
-    'dropped_iterations{scenario:direct}': ['count>=0'],
-    'dropped_iterations{scenario:gateway}': ['count>=0'],
+    requests_direct: ['count>0'],
+    requests_gateway: ['count>0'],
+    errors_direct: ['rate==0'],
+    errors_gateway: ['rate==0'],
+    'dropped_iterations{scenario:direct}': ['count==0'],
+    'dropped_iterations{scenario:gateway}': ['count==0'],
   },
 };
 
@@ -185,6 +190,7 @@ function summarizeTarget(data, target) {
     requestsPerSecond: requests / MEASURED_SECONDS,
     errorRate: valueOf(data, `errors_${target}`, 'rate'),
     requests,
+    samples: valueOf(data, `latency_${target}`, 'count'),
     dropped: valueOf(data, `dropped_iterations{scenario:${target}}`, 'count'),
   };
 }
@@ -207,7 +213,7 @@ export function handleSummary(data) {
   const direct = summarizeTarget(data, DIRECT);
   const gateway = summarizeTarget(data, GATEWAY);
   const overheadP95 = gateway.p95 - direct.p95;
-  const verdict = overheadP95 < OVERHEAD_P95_GOAL_MS ? 'met' : 'NOT met';
+  const { verdict, reasons } = judgeOverhead({ direct, gateway }, OVERHEAD_P95_GOAL_MS);
   const lines = [
     '',
     `chat completions overhead: ${String(RATE_PER_SECOND)} req/s, mock latency ${String(MOCK_LATENCY_MS)} ms, ` +
@@ -224,6 +230,7 @@ export function handleSummary(data) {
     ].join(' '),
     '',
     `overhead p95 goal (< ${String(OVERHEAD_P95_GOAL_MS)} ms): ${verdict}`,
+    ...reasons.map((reason) => `  ${reason}`),
     '',
   ];
   return { stdout: lines.join('\n') };
