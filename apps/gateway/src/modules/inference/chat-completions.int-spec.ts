@@ -1,12 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import type { RawEnvironment } from '@portunus/common';
 import OpenAI from 'openai';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../app.factory';
 import { FixedClock } from '../../testing/fixed-clock';
 import { MemoryLogDestination } from '../../testing/memory-log-destination';
 import { mockProviderBaseUrl } from '../../testing/mock-provider';
-import { TEST_ADMIN_API_KEY } from '../../testing/test-environment';
+import { TEST_ADMIN_API_KEY, UNREACHABLE_PROVIDER_BASE_URL } from '../../testing/test-environment';
 import {
   startTestInfrastructure,
   type TestInfrastructure,
@@ -24,6 +25,23 @@ const ADMIN_HEADERS = {
 };
 
 const INVALID_REQUEST_ERROR = 'invalid_request_error';
+const ERROR_LEVEL = 50;
+const SHORT_PROVIDER_TIMEOUT_MS = '200';
+const PROMPT_MARKER = 'PROMPT-MARKER-07c1';
+
+const PROVIDER_ERROR = {
+  message: 'The model provider failed to process your request.',
+  type: 'api_error',
+  param: null,
+  code: 'provider_error',
+};
+
+const PROVIDER_TIMEOUT = {
+  message: 'The model provider did not respond in time. Please retry your request.',
+  type: 'api_error',
+  param: null,
+  code: 'provider_timeout',
+};
 
 const MINIMAL_REQUEST = {
   model: 'gpt-4o-mini',
@@ -35,16 +53,18 @@ describe('POST /v1/chat/completions', () => {
   let app: NestFastifyApplication | undefined;
   let baseUrl: string;
   let tenantKey: string;
+  let tenantId: string;
+  const logs = new MemoryLogDestination();
 
   beforeAll(async () => {
     infrastructure = await startTestInfrastructure();
     const environment = infrastructure.environment({ PROVIDER_BASE_URL: mockProviderBaseUrl() });
-    app = await createApp(environment, new MemoryLogDestination(), {
+    app = await createApp(environment, logs, {
       clock: new FixedClock(NOW),
     });
     await app.listen(EPHEMERAL_PORT, LOOPBACK);
     baseUrl = await app.getUrl();
-    tenantKey = await issueTenantKey();
+    ({ tenantId, key: tenantKey } = await issueTenantKey());
   });
 
   afterAll(async () => {
@@ -61,9 +81,17 @@ describe('POST /v1/chat/completions', () => {
     return (await response.json()) as { id: string; key: string };
   }
 
-  async function issueTenantKey(): Promise<string> {
+  async function issueTenantKey(): Promise<{ tenantId: string; key: string }> {
     const tenant = await adminPost('/admin/tenants', { name: `tenant-${randomUUID()}` });
-    return (await adminPost(`/admin/tenants/${tenant.id}/api-keys`, {})).key;
+    const { key } = await adminPost(`/admin/tenants/${tenant.id}/api-keys`, {});
+    return { tenantId: tenant.id, key };
+  }
+
+  function environmentWith(overrides: RawEnvironment): RawEnvironment {
+    if (infrastructure === undefined) {
+      throw new Error('test infrastructure did not start');
+    }
+    return infrastructure.environment(overrides);
   }
 
   function sdk(apiKey: string = tenantKey): OpenAI {
@@ -201,4 +229,63 @@ describe('POST /v1/chat/completions', () => {
       error: { type: INVALID_REQUEST_ERROR, code: 'invalid_api_key' },
     });
   });
+
+  it.each<[string, () => string, Record<string, string>, number, typeof PROVIDER_ERROR]>([
+    ['a provider 500', () => mockProviderBaseUrl('error=500'), {}, 502, PROVIDER_ERROR],
+    ['a provider 503', () => mockProviderBaseUrl('error=503'), {}, 502, PROVIDER_ERROR],
+    [
+      'a provider 429, which the client did not cause',
+      () => mockProviderBaseUrl('error=429'),
+      {},
+      502,
+      PROVIDER_ERROR,
+    ],
+    ['a provider nobody listens on', () => UNREACHABLE_PROVIDER_BASE_URL, {}, 502, PROVIDER_ERROR],
+    [
+      'a provider slower than the timeout',
+      () => mockProviderBaseUrl('error=timeout'),
+      { PROVIDER_TIMEOUT_MS: SHORT_PROVIDER_TIMEOUT_MS },
+      504,
+      PROVIDER_TIMEOUT,
+    ],
+  ])(
+    'answers %s with a generic OpenAI server error and logs it without the prompt',
+    async (_case, providerBaseUrl, overrides, status, expectedError) => {
+      const failingApp = await createApp(
+        environmentWith({ PROVIDER_BASE_URL: providerBaseUrl(), ...overrides }),
+        logs,
+      );
+      try {
+        await failingApp.listen(EPHEMERAL_PORT, LOOPBACK);
+        const client = new OpenAI({
+          baseURL: `${await failingApp.getUrl()}/v1`,
+          apiKey: tenantKey,
+          maxRetries: 0,
+        });
+        const requestId = `failure-${randomUUID()}`;
+
+        const error = await client.chat.completions
+          .create(
+            { ...MINIMAL_REQUEST, messages: [{ role: 'user', content: PROMPT_MARKER }] },
+            { headers: { 'x-request-id': requestId } },
+          )
+          .then(
+            () => undefined,
+            (rejection: unknown) => rejection,
+          );
+
+        expect(error).toBeInstanceOf(OpenAI.InternalServerError);
+        expect(error).toMatchObject({ status, error: expectedError });
+        const errorEntries = logs
+          .entries()
+          .filter((entry) => entry.level === ERROR_LEVEL && entry.request_id === requestId);
+        expect(errorEntries).toMatchObject([
+          { request_id: requestId, tenant_id: tenantId, code: expectedError.code },
+        ]);
+        expect(logs.lines().join('\n')).not.toContain(PROMPT_MARKER);
+      } finally {
+        await failingApp.close();
+      }
+    },
+  );
 });

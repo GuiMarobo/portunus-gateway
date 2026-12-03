@@ -43,8 +43,9 @@ export class OpenAiError extends Error {
   constructor(
     readonly status: number,
     readonly body: OpenAiErrorBody,
+    options?: ErrorOptions,
   ) {
-    super(body.message);
+    super(body.message, options);
   }
 
   toResponseBody(): OpenAiErrorResponse {
@@ -61,8 +62,13 @@ function invalidRequest(
   return new OpenAiError(status, { message, type: 'invalid_request_error', param, code });
 }
 
-function apiError(status: number, message: string, code: OpenAiErrorCode): OpenAiError {
-  return new OpenAiError(status, { message, type: 'api_error', param: null, code });
+function apiError(
+  status: number,
+  message: string,
+  code: OpenAiErrorCode,
+  options?: ErrorOptions,
+): OpenAiError {
+  return new OpenAiError(status, { message, type: 'api_error', param: null, code }, options);
 }
 
 function serverError(status: number, message: string, code: OpenAiErrorCode | null): OpenAiError {
@@ -78,8 +84,8 @@ export const openAiErrors = {
     invalidRequest(HTTP_STATUS.notFound, message, null, null),
   conflict: (message: string): OpenAiError =>
     invalidRequest(HTTP_STATUS.conflict, message, null, 'conflict'),
-  internal: (): OpenAiError =>
-    serverError(HTTP_STATUS.internalServerError, INTERNAL_ERROR_MESSAGE, null),
+  internal: (status: number = HTTP_STATUS.internalServerError): OpenAiError =>
+    serverError(status, INTERNAL_ERROR_MESSAGE, null),
   serviceUnavailable: (message: string): OpenAiError =>
     serverError(HTTP_STATUS.serviceUnavailable, message, 'service_unavailable'),
   unknownParameter: (param: string): OpenAiError =>
@@ -91,8 +97,8 @@ export const openAiErrors = {
     ),
   unsupportedParameter: (message: string, param?: string): OpenAiError =>
     invalidRequest(HTTP_STATUS.badRequest, message, param ?? null, 'unsupported_parameter'),
-  providerError: (): OpenAiError =>
-    apiError(HTTP_STATUS.badGateway, PROVIDER_ERROR_MESSAGE, 'provider_error'),
-  providerTimeout: (): OpenAiError =>
-    apiError(HTTP_STATUS.gatewayTimeout, PROVIDER_TIMEOUT_MESSAGE, 'provider_timeout'),
+  providerError: (options?: ErrorOptions): OpenAiError =>
+    apiError(HTTP_STATUS.badGateway, PROVIDER_ERROR_MESSAGE, 'provider_error', options),
+  providerTimeout: (options?: ErrorOptions): OpenAiError =>
+    apiError(HTTP_STATUS.gatewayTimeout, PROVIDER_TIMEOUT_MESSAGE, 'provider_timeout', options),
 };

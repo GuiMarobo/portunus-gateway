@@ -1,4 +1,12 @@
-import { Body, Controller, Get, Module, Post, UnauthorizedException } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  Module,
+  Post,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { openAiErrors } from '@portunus/common';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -15,12 +23,23 @@ const BODY_LIMIT_BYTES = 1024 * 1024;
 const OVERSIZED_JSON = JSON.stringify('a'.repeat(BODY_LIMIT_BYTES));
 const INTERNAL_FAILURE = 'connection to storage refused: internal-detail-marker';
 const DATABASE_DOWN = 'connect ECONNREFUSED 10.0.0.5:5432';
+const UPSTREAM_DETAIL = 'upstream echoed the prompt: upstream-detail-marker';
+
+class UpstreamFailure extends Error {
+  override readonly name = 'UpstreamFailure';
+  readonly body = UPSTREAM_DETAIL;
+}
 
 @Controller('probe')
 class ProbeController {
   @Get('conflict')
   conflict(): never {
     throw openAiErrors.conflict('Tenant already exists.');
+  }
+
+  @Get('provider-failure')
+  providerFailure(): never {
+    throw openAiErrors.providerError({ cause: new UpstreamFailure(UPSTREAM_DETAIL) });
   }
 
   @Get('failure')
@@ -36,6 +55,11 @@ class ProbeController {
   @Get('unauthorized')
   unauthorized(): never {
     throw new UnauthorizedException('internal-guard-detail');
+  }
+
+  @Get('framework-unavailable')
+  frameworkUnavailable(): never {
+    throw new ServiceUnavailableException('internal-framework-detail');
   }
 
   @Post('echo')
@@ -124,6 +148,64 @@ describe('errors in the OpenAI format', () => {
       request_id: requestId,
       err: { message: INTERNAL_FAILURE },
     });
+  });
+
+  it('keeps the status of a framework 5xx with a generic server_error body and logs it', async () => {
+    const response = await fetch(`${baseUrl}/probe/framework-unavailable`);
+    const body = await response.text();
+    const requestId = response.headers.get('x-request-id');
+
+    expect(response.status).toBe(503);
+    expect(JSON.parse(body)).toEqual({
+      error: {
+        message: 'The server had an error while processing your request.',
+        type: 'server_error',
+        param: null,
+        code: null,
+      },
+    });
+    expect(body).not.toContain('internal-framework-detail');
+    expect(
+      logs
+        .entries()
+        .filter((entry) => entry.level === ERROR_LEVEL && entry.request_id === requestId),
+    ).toHaveLength(1);
+  });
+
+  it('logs a thrown 5xx OpenAI error with its code and only the name of its cause', async () => {
+    const response = await fetch(`${baseUrl}/probe/provider-failure`);
+    const requestId = response.headers.get('x-request-id');
+
+    expect(response.status).toBe(502);
+    const errorLines = logs
+      .lines()
+      .filter(
+        (line) =>
+          line.includes(`"request_id":"${String(requestId)}"`) && line.includes('"level":50'),
+      );
+    expect(errorLines).toHaveLength(1);
+    expect(JSON.parse(errorLines[0] ?? '{}')).toMatchObject({
+      request_id: requestId,
+      status: 502,
+      code: 'provider_error',
+      cause: 'UpstreamFailure',
+    });
+    expect(errorLines[0]).not.toContain('upstream-detail-marker');
+  });
+
+  it.each([
+    ['an OpenAI 4xx', '/probe/conflict', 409],
+    ['a framework 4xx', '/probe/unauthorized', 401],
+  ])('leaves no error log for %s', async (_case, path, status) => {
+    const response = await fetch(`${baseUrl}${path}`);
+    const requestId = response.headers.get('x-request-id');
+
+    expect(response.status).toBe(status);
+    expect(
+      logs
+        .entries()
+        .filter((entry) => entry.level === ERROR_LEVEL && entry.request_id === requestId),
+    ).toEqual([]);
   });
 
   it('answers a database that cannot be reached with a 503 the client can retry, without the internal detail', async () => {

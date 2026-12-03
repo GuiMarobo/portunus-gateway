@@ -3,6 +3,7 @@ import { CurrentRequestId } from '../../../request-id.decorator';
 import { ZodValidationPipe } from '../../../zod-validation.pipe';
 import type { AuthenticatedTenant } from '../../auth/domain/authenticated-tenant';
 import { CurrentTenant } from '../../auth/presentation/current-tenant.decorator';
+import { ProviderError } from '../../providers/domain/provider.error';
 import { CompleteChatUseCase } from '../application/complete-chat.use-case';
 import {
   type ChatCompletionRequest,
@@ -10,6 +11,7 @@ import {
   toChatRequest,
 } from './chat-completion.request';
 import { type ChatCompletionResponse, toChatCompletionResponse } from './chat-completion.response';
+import { toProviderFailureError } from './provider-failure.response';
 
 @Controller('v1/chat/completions')
 export class ChatCompletionsController {
@@ -22,12 +24,16 @@ export class ChatCompletionsController {
     @CurrentTenant() tenant: AuthenticatedTenant,
     @CurrentRequestId() requestId: string,
   ): Promise<ChatCompletionResponse> {
-    const completion = await this.completeChat.execute({
-      tenant,
-      requestId,
-      request: toChatRequest(body),
-      signal: new AbortController().signal,
-    });
-    return toChatCompletionResponse(completion);
+    try {
+      const completion = await this.completeChat.execute({
+        tenant,
+        requestId,
+        request: toChatRequest(body),
+        signal: new AbortController().signal,
+      });
+      return toChatCompletionResponse(completion);
+    } catch (error) {
+      throw error instanceof ProviderError ? toProviderFailureError(error) : error;
+    }
   }
 }

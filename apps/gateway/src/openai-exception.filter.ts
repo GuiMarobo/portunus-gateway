@@ -27,6 +27,7 @@ const CLIENT_ERROR_MESSAGES: ReadonlyMap<number, string> = new Map([
 const CLIENT_ERROR_MIN_STATUS = 400;
 const SERVER_ERROR_MIN_STATUS = 500;
 const UNEXPECTED_ERROR_LOG_MESSAGE = 'unexpected error while handling request';
+const SERVER_ERROR_LOG_MESSAGE = 'request failed with a server error';
 const DATABASE_UNAVAILABLE_MESSAGE =
   'The service is temporarily unavailable. Please retry your request.';
 const DATABASE_UNAVAILABLE_LOG_MESSAGE = 'database unavailable, answering 503';
@@ -56,6 +57,7 @@ export class OpenAiExceptionFilter implements ExceptionFilter {
 
   private toOpenAiError(exception: unknown): OpenAiError {
     if (exception instanceof OpenAiError) {
+      this.logIfServerError(exception);
       return exception;
     }
     if (isClientErrorException(exception)) {
@@ -66,8 +68,29 @@ export class OpenAiExceptionFilter implements ExceptionFilter {
       return openAiErrors.serviceUnavailable(DATABASE_UNAVAILABLE_MESSAGE);
     }
     this.logger.error({ err: exception }, UNEXPECTED_ERROR_LOG_MESSAGE);
-    return openAiErrors.internal();
+    return openAiErrors.internal(serverErrorStatusOf(exception));
   }
+
+  private logIfServerError(error: OpenAiError): void {
+    if (error.status < SERVER_ERROR_MIN_STATUS) {
+      return;
+    }
+    this.logger.error(
+      { status: error.status, code: error.body.code, cause: causeNameOf(error) },
+      SERVER_ERROR_LOG_MESSAGE,
+    );
+  }
+}
+
+function causeNameOf(error: Error): string | undefined {
+  return error.cause instanceof Error ? error.cause.name : undefined;
+}
+
+function serverErrorStatusOf(exception: unknown): number {
+  if (exception instanceof HttpException && exception.getStatus() >= SERVER_ERROR_MIN_STATUS) {
+    return exception.getStatus();
+  }
+  return HttpStatus.INTERNAL_SERVER_ERROR;
 }
 
 function isClientErrorException(exception: unknown): exception is HttpException {
