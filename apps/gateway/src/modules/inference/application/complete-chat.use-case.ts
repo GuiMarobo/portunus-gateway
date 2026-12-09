@@ -6,7 +6,7 @@ import { ProviderStatusError } from '../../providers/domain/provider-status.erro
 import { ProviderError } from '../../providers/domain/provider.error';
 import type { ChatCompletion } from '../domain/chat-completion';
 import { generateCompletionId } from '../domain/completion-id';
-import type { InferenceContext } from '../domain/inference-context';
+import type { InferenceContext, InferenceInput } from '../domain/inference-context';
 import type { FailedProviderCall, InferenceObserver } from '../domain/inference-observer';
 import type { InferencePipeline } from './inference-pipeline';
 
@@ -21,7 +21,8 @@ export class CompleteChatUseCase {
     private readonly observer: InferenceObserver,
   ) {}
 
-  async execute(context: InferenceContext): Promise<ChatCompletion> {
+  async execute(input: InferenceInput): Promise<ChatCompletion> {
+    const context: InferenceContext = { ...input, acceptedAt: this.clock.now() };
     const startedAtMs = this.monotonicClock.nowMs();
     const answer = await this.runPipeline(context, startedAtMs);
     const { promptTokens, completionTokens } = answer.usage;

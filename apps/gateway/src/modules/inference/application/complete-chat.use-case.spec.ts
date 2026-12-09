@@ -10,7 +10,8 @@ import { ProviderStatusError } from '../../providers/domain/provider-status.erro
 import { ProviderTimeoutError } from '../../providers/domain/provider-timeout.error';
 import type { ProviderError } from '../../providers/domain/provider.error';
 import type { ChatRequest } from '../domain/chat-request';
-import type { InferenceContext } from '../domain/inference-context';
+import type { InferenceContext, InferenceInput } from '../domain/inference-context';
+import type { InferenceStage } from '../domain/inference-stage';
 import type {
   CompletedInference,
   FailedProviderCall,
@@ -33,7 +34,7 @@ const REQUEST: ChatRequest = {
   temperature: 0.2,
 };
 
-const CONTEXT: InferenceContext = {
+const INPUT: InferenceInput = {
   tenant: {
     tenantId: '0199a000-0000-7000-8000-000000000002',
     apiKeyId: '0199a000-0000-7000-8000-000000000001',
@@ -96,12 +97,23 @@ class RecordingObserver implements InferenceObserver {
   }
 }
 
+function contextRecorder(seen: InferenceContext[]): InferenceStage {
+  return {
+    name: 'context-recorder',
+    handle: (context, next) => {
+      seen.push(context);
+      return next(context);
+    },
+  };
+}
+
 function completeChat(
   provider: LlmProvider,
   observer: InferenceObserver = new RecordingObserver(),
+  stagesBeforeProvider: readonly InferenceStage[] = [],
 ): CompleteChatUseCase {
   return new CompleteChatUseCase(
-    new InferencePipeline([new ProviderStage(provider)]),
+    new InferencePipeline([...stagesBeforeProvider, new ProviderStage(provider)]),
     new FixedClock(NOW),
     new SteppingMonotonicClock(),
     fixedRandom,
@@ -113,7 +125,7 @@ describe('CompleteChatUseCase', () => {
   it('assembles the completion with a predictable id, created, the echoed model and summed usage', async () => {
     const provider = new FakeProvider(() => Promise.resolve(PROVIDER_ANSWER));
 
-    const completion = await completeChat(provider).execute(CONTEXT);
+    const completion = await completeChat(provider).execute(INPUT);
 
     expect(completion).toEqual({
       id: 'chatcmpl-0123456789ABCDEFGHIJKLMN',
@@ -129,7 +141,7 @@ describe('CompleteChatUseCase', () => {
     const provider = new FakeProvider(() => Promise.resolve(PROVIDER_ANSWER));
     const observer = new RecordingObserver();
 
-    await completeChat(provider, observer).execute(CONTEXT);
+    await completeChat(provider, observer).execute(INPUT);
 
     expect(observer.completions).toEqual([
       {
@@ -180,7 +192,7 @@ describe('CompleteChatUseCase', () => {
       const provider = new FakeProvider(() => Promise.reject(upstreamFailure));
       const observer = new RecordingObserver();
 
-      await expect(completeChat(provider, observer).execute(CONTEXT)).rejects.toBe(upstreamFailure);
+      await expect(completeChat(provider, observer).execute(INPUT)).rejects.toBe(upstreamFailure);
 
       expect(observer.providerFailures).toEqual([
         { model: 'gpt-4o', durationMs: 250.5, ...classification },
@@ -189,16 +201,25 @@ describe('CompleteChatUseCase', () => {
     },
   );
 
+  it('hands the stages the input stamped with the acceptance instant read from the clock', async () => {
+    const provider = new FakeProvider(() => Promise.resolve(PROVIDER_ANSWER));
+    const seen: InferenceContext[] = [];
+
+    await completeChat(provider, new RecordingObserver(), [contextRecorder(seen)]).execute(INPUT);
+
+    expect(seen).toEqual([{ ...INPUT, acceptedAt: new Date('2026-12-02T10:00:00.999Z') }]);
+  });
+
   it('hands the provider the request with the tenant, the request id and the abort signal', async () => {
     const provider = new FakeProvider(() => Promise.resolve(PROVIDER_ANSWER));
 
-    await completeChat(provider).execute(CONTEXT);
+    await completeChat(provider).execute(INPUT);
 
     expect(provider.received).toHaveLength(1);
     const [call] = provider.received;
     expect(call?.request).toEqual(REQUEST);
     expect(call?.context.tenantId).toBe('0199a000-0000-7000-8000-000000000002');
     expect(call?.context.requestId).toBe('0199a000-0000-7000-8000-0000000000aa');
-    expect(call?.context.signal).toBe(CONTEXT.signal);
+    expect(call?.context.signal).toBe(INPUT.signal);
   });
 });

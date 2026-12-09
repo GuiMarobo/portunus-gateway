@@ -9,7 +9,7 @@ import { MemoryLogDestination } from '../../testing/memory-log-destination';
 import { testEnvironment } from '../../testing/test-environment';
 import { ProviderNetworkError } from '../providers/domain/provider-network.error';
 import { CompleteChatUseCase } from './application/complete-chat.use-case';
-import type { InferenceContext } from './domain/inference-context';
+import type { InferenceInput } from './domain/inference-context';
 import { InferenceModule } from './inference.module';
 
 const NOW = new Date('2026-12-02T10:00:00.000Z');
@@ -24,7 +24,7 @@ const config = new GatewayConfig(testEnvironment());
 })
 class AssemblyTestModule {}
 
-const CONTEXT: InferenceContext = {
+const INPUT: InferenceInput = {
   tenant: {
     tenantId: '0199a000-0000-7000-8000-000000000002',
     apiKeyId: '0199a000-0000-7000-8000-000000000001',
@@ -45,7 +45,7 @@ describe('InferenceModule', () => {
   it('resolves the chat use case wired to the provider adapter built from the gateway config', async () => {
     container = await NestFactory.createApplicationContext(AssemblyTestModule, { logger: false });
 
-    const outcome = container.get(CompleteChatUseCase).execute(CONTEXT);
+    const outcome = container.get(CompleteChatUseCase).execute(INPUT);
 
     await expect(outcome).rejects.toBeInstanceOf(ProviderNetworkError);
   });

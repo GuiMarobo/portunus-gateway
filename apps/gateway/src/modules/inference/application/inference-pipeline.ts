@@ -19,6 +19,6 @@ export class InferencePipeline {
     if (stage === undefined) {
       throw new PipelineAssemblyError('the last inference stage called next');
     }
-    return stage.handle(context, () => this.dispatch(index + 1, context));
+    return stage.handle(context, (nextContext) => this.dispatch(index + 1, nextContext));
   }
 }

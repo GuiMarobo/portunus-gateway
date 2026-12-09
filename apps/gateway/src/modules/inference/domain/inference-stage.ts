@@ -1,7 +1,7 @@
 import type { ProviderCompletion } from '../../providers/domain/llm-provider';
 import type { InferenceContext } from './inference-context';
 
-export type NextStage = () => Promise<ProviderCompletion>;
+export type NextStage = (context: InferenceContext) => Promise<ProviderCompletion>;
 
 export interface InferenceStage {
   readonly name: string;

@@ -15,6 +15,7 @@ const CONTEXT: InferenceContext = {
   requestId: 'req-1',
   request: { model: 'gpt-4o', messages: [{ role: 'user', content: 'Hi' }] },
   signal: new AbortController().signal,
+  acceptedAt: new Date('2026-12-02T10:00:00.000Z'),
 };
 
 const PROVIDER_ANSWER: ProviderCompletion = {
@@ -27,9 +28,9 @@ const PROVIDER_ANSWER: ProviderCompletion = {
 
 function stage(
   name: string,
-  handle: (next: NextStage) => Promise<ProviderCompletion>,
+  handle: (context: InferenceContext, next: NextStage) => Promise<ProviderCompletion>,
 ): InferenceStage {
-  return { name, handle: (_context, next) => handle(next) };
+  return { name, handle };
 }
 
 function answering(name: string, answer: ProviderCompletion): InferenceStage {
@@ -37,9 +38,9 @@ function answering(name: string, answer: ProviderCompletion): InferenceStage {
 }
 
 function recordingPassThrough(name: string, visited: string[]): InferenceStage {
-  return stage(name, (next) => {
+  return stage(name, (context, next) => {
     visited.push(name);
-    return next();
+    return next(context);
   });
 }
 
@@ -78,8 +79,8 @@ describe('InferencePipeline', () => {
 
   it('lets a stage act on the inner answer on the way back', async () => {
     const pipeline = new InferencePipeline([
-      stage('cost', async (next) => {
-        const answer = await next();
+      stage('cost', async (context, next) => {
+        const answer = await next(context);
         return { ...answer, content: `${answer.content} (priced)` };
       }),
       answering('provider', PROVIDER_ANSWER),
@@ -88,6 +89,26 @@ describe('InferencePipeline', () => {
     const answer = await pipeline.run(CONTEXT);
 
     expect(answer.content).toBe('Hello from the provider (priced)');
+  });
+
+  it('hands the next stage the new context a stage passes to next, leaving the received one intact', async () => {
+    const received: InferenceContext[] = [];
+    const pipeline = new InferencePipeline([
+      stage('router', (context, next) => {
+        received.push(context);
+        return next({ ...context, requestId: 'req-rewritten' });
+      }),
+      stage('provider', (context) => {
+        received.push(context);
+        return Promise.resolve(PROVIDER_ANSWER);
+      }),
+    ]);
+
+    await pipeline.run(CONTEXT);
+
+    expect(received.map((context) => context.requestId)).toEqual(['req-1', 'req-rewritten']);
+    expect(received[0]).toBe(CONTEXT);
+    expect(CONTEXT.requestId).toBe('req-1');
   });
 
   it('lets an error thrown by an inner stage rise through the outer stages', async () => {
