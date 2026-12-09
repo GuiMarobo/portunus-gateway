@@ -16,6 +16,7 @@ import { ModelsController } from './models.controller';
 import { AdminModule } from './modules/admin/admin.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { InferenceModule } from './modules/inference/inference.module';
+import { RoutingModule } from './modules/routing/routing.module';
 import { TenantsModule } from './modules/tenants/tenants.module';
 import type { Clock } from './shared/domain/clock';
 import { SystemClock } from './shared/infrastructure/system-clock';
@@ -50,6 +51,7 @@ export class AppModule {
         RedisModule,
         AdminModule,
         TenantsModule,
+        RoutingModule,
         AuthModule.register(clock),
         InferenceModule.register(clock),
         ...additionalModules,

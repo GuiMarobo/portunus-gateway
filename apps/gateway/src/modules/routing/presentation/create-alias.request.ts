@@ -1,0 +1,20 @@
+import { z } from 'zod';
+
+const ALIAS_NAME_FORMAT = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const ALIAS_NAME_FORMAT_MESSAGE =
+  'name must start with a lowercase letter or digit and have up to 64 lowercase letters, digits, ".", "_" or "-".';
+const MIN_TARGETS = 1;
+const MAX_TARGETS = 5;
+const MAX_MODEL_LENGTH = 200;
+
+const aliasTargetSchema = z.object({
+  provider: z.string(),
+  model: z.string().trim().min(1).max(MAX_MODEL_LENGTH),
+});
+
+export const createAliasRequestSchema = z.object({
+  name: z.string().regex(ALIAS_NAME_FORMAT, ALIAS_NAME_FORMAT_MESSAGE),
+  targets: z.array(aliasTargetSchema).min(MIN_TARGETS).max(MAX_TARGETS),
+});
+
+export type CreateAliasRequest = z.infer<typeof createAliasRequestSchema>;
