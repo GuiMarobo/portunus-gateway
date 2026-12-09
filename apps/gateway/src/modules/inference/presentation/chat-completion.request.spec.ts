@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { rejectionOf } from '../../../testing/pipe-rejection';
 import { ZodValidationPipe } from '../../../zod-validation.pipe';
+import type { ChatRequest } from '../domain/chat-request';
 import { chatCompletionRequestSchema, toChatRequest } from './chat-completion.request';
 
 const userMessage = { role: 'user', content: 'Hi' };
@@ -27,6 +28,10 @@ const fullRequest = {
 
 function accepted(body: unknown): unknown {
   return new ZodValidationPipe(chatCompletionRequestSchema).transform(body);
+}
+
+function domainRequestOf(body: unknown): ChatRequest {
+  return toChatRequest(new ZodValidationPipe(chatCompletionRequestSchema).transform(body));
 }
 
 function expectRejection(body: unknown, param: string, code: string | null): void {
@@ -59,9 +64,11 @@ describe('chat completion request schema', () => {
   it.each([
     ['model is missing', withoutField('model'), 'model'],
     ['model is empty', withField('model', ''), 'model'],
+    ['model is null', withField('model', null), 'model'],
     ['messages is missing', withoutField('messages'), 'messages'],
     ['messages is empty', withField('messages', []), 'messages'],
     ['messages is not an array', withField('messages', 'Hi'), 'messages'],
+    ['messages is null', withField('messages', null), 'messages'],
   ])('rejects a request where %s', (_description, body, param) => {
     expectRejection(body, param, null);
   });
@@ -133,6 +140,9 @@ describe('chat completion request schema', () => {
     ['max_tokens', '10'],
     ['max_tokens', 0],
     ['max_tokens', 1.5],
+    ['max_completion_tokens', '10'],
+    ['max_completion_tokens', 0],
+    ['max_completion_tokens', 1.5],
     ['stop', 5],
     ['stop', [1]],
     ['stop', []],
@@ -158,6 +168,44 @@ describe('chat completion request schema', () => {
     const body = withField(field, value);
 
     expect(accepted(body)).toEqual(body);
+  });
+});
+
+describe('null in an optional parameter', () => {
+  const minimalDomainRequest = {
+    model: 'gpt-4o-mini',
+    messages: [{ role: 'user', content: 'Hi' }],
+  };
+
+  it.each([
+    ['stream', withField('stream', null)],
+    ['temperature', withField('temperature', null)],
+    ['top_p', withField('top_p', null)],
+    ['max_tokens', withField('max_tokens', null)],
+    ['stop', withField('stop', null)],
+    ['presence_penalty', withField('presence_penalty', null)],
+    ['frequency_penalty', withField('frequency_penalty', null)],
+    ['user', withField('user', null)],
+    ['messages.0.name', withMessages({ ...userMessage, name: null })],
+  ])('treats %s = null as not sent', (_field, body) => {
+    expect(domainRequestOf(body)).toEqual(minimalDomainRequest);
+  });
+});
+
+describe('max_completion_tokens', () => {
+  it.each([
+    ['alone', { max_completion_tokens: 256 }, 256],
+    ['at its lower bound', { max_completion_tokens: 1 }, 1],
+    ['next to a null max_tokens', { max_tokens: null, max_completion_tokens: 10 }, 10],
+    ['as null', { max_completion_tokens: null }, undefined],
+  ])('sets the domain output token limit when sent %s', (_description, limits, maxTokens) => {
+    expect(domainRequestOf({ ...minimalRequest, ...limits }).maxTokens).toBe(maxTokens);
+  });
+
+  it('rejects max_tokens and max_completion_tokens sent together, pointing to max_tokens', () => {
+    const body = { ...minimalRequest, max_tokens: 10, max_completion_tokens: 20 };
+
+    expectRejection(body, 'max_tokens', 'invalid_value');
   });
 });
 

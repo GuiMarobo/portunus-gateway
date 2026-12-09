@@ -19,6 +19,7 @@ const EPHEMERAL_PORT = 0;
 const NOW = new Date('2026-12-02T10:00:00.000Z');
 const NOW_UNIX_SECONDS = 1796205600;
 const MOCK_DEFAULT_COMPLETION_TOKENS = 16;
+const COMPLETION_TOKEN_LIMIT = 5;
 const COMPLETION_ID = /^chatcmpl-[0-9A-Za-z]{24}$/;
 const ADMIN_HEADERS = {
   authorization: `Bearer ${TEST_ADMIN_API_KEY}`,
@@ -158,6 +159,16 @@ describe('POST /v1/chat/completions', () => {
     const usage = completion.usage;
     expect(usage?.prompt_tokens).toBeGreaterThan(0);
     expect(usage?.total_tokens).toBe((usage?.prompt_tokens ?? 0) + MOCK_DEFAULT_COMPLETION_TOKENS);
+  });
+
+  it('caps the answer at max_completion_tokens sent through the official SDK', async () => {
+    const completion = await sdk().chat.completions.create({
+      ...MINIMAL_REQUEST,
+      max_completion_tokens: COMPLETION_TOKEN_LIMIT,
+    });
+
+    expect(completion.choices[0]?.finish_reason).toBe('length');
+    expect(completion.usage?.completion_tokens).toBe(COMPLETION_TOKEN_LIMIT);
   });
 
   function entriesOf(requestId: string, level: number): Record<string, unknown>[] {

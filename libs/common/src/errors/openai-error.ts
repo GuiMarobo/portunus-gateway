@@ -6,6 +6,7 @@ export type OpenAiErrorCode =
   | 'service_unavailable'
   | 'unknown_parameter'
   | 'unsupported_parameter'
+  | 'invalid_value'
   | 'provider_error'
   | 'provider_timeout';
 
@@ -97,6 +98,8 @@ export const openAiErrors = {
     ),
   unsupportedParameter: (message: string, param?: string): OpenAiError =>
     invalidRequest(HTTP_STATUS.badRequest, message, param ?? null, 'unsupported_parameter'),
+  invalidValue: (message: string, param?: string): OpenAiError =>
+    invalidRequest(HTTP_STATUS.badRequest, message, param ?? null, 'invalid_value'),
   providerError: (options?: ErrorOptions): OpenAiError =>
     apiError(HTTP_STATUS.badGateway, PROVIDER_ERROR_MESSAGE, 'provider_error', options),
   providerTimeout: (options?: ErrorOptions): OpenAiError =>

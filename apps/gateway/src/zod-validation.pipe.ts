@@ -9,11 +9,12 @@ const PARAM_SEPARATOR = '.';
 const INVALID_BODY_MESSAGE = 'Invalid request body.';
 const OPENAI_CODE_PARAM = 'openai_code';
 
-type AttachableCode = Extract<OpenAiErrorCode, 'unsupported_parameter'>;
+type AttachableCode = Extract<OpenAiErrorCode, 'unsupported_parameter' | 'invalid_value'>;
 type InvalidRequestFactory = (message: string, param?: string) => OpenAiError;
 
 const errorByAttachedCode: Record<AttachableCode, InvalidRequestFactory> = {
   unsupported_parameter: openAiErrors.unsupportedParameter,
+  invalid_value: openAiErrors.invalidValue,
 };
 
 export function withOpenAiCode(code: AttachableCode): Record<string, AttachableCode> {
