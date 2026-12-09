@@ -77,14 +77,16 @@ O gateway lê `apps/gateway/.env` (modelo em [apps/gateway/.env.example](./apps/
 | `AUTH_NEGATIVE_CACHE_TTL_SECONDS`    | `10` (1 a 60)   | Por quanto tempo uma chave inexistente fica lembrada                                                                                                                                                                                        |
 | `API_KEY_LAST_USED_THROTTLE_SECONDS` | `60` (1 a 3600) | Janela mínima entre duas gravações do "último uso" de uma chave                                                                                                                                                                             |
 
-Variáveis que entraram no E3 (o provedor upstream do E3 é sempre o mock):
+Variáveis dos provedores (entraram no E3; no E4 cada provedor ganhou a sua URL e a sua chave). Cada provedor é opcional, mas o gateway não sobe sem nenhum configurado; uma variável opcional vazia (`OPENAI_API_KEY=`) conta como ausente:
 
-| Variável                | Padrão                      | Para que serve                                                                                                                                                                                                                                                                                                                                 |
-| ----------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PROVIDER_BASE_URL`     | obrigatória                 | Raiz `/v1` do provedor, `http://` ou `https://`, sem barra final. O mock local é `http://localhost:3001/v1`; um cenário fixo do mock vai no caminho (`http://localhost:3001/scenarios/error=500/v1`)                                                                                                                                           |
-| `PROVIDER_API_KEY`      | obrigatória                 | Chave enviada ao provedor em `Authorization: Bearer`, sem espaços. Nunca é ecoada no erro de configuração e é redigida no log. O mock aceita qualquer valor                                                                                                                                                                                    |
-| `PROVIDER_TIMEOUT_MS`   | `30000` (100 a 300000)      | Tempo máximo de uma chamada ao provedor, da conexão ao fim do corpo ([ADR 015](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/015-limites-e-erros-do-provedor.md))                                                                                                                                                     |
-| `CHAT_BODY_LIMIT_BYTES` | `1048576` (1024 a 16777216) | Maior corpo de requisição aceito, em bytes (não em caracteres: acento e emoji ocupam mais de 1 byte em UTF-8). Vale para o servidor inteiro; acima dele a resposta é `413` no formato da OpenAI, antes do parse do JSON ([ADR 015](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/015-limites-e-erros-do-provedor.md)) |
+| Variável                 | Padrão                      | Para que serve                                                                                                                                                                                                                                                                                                                                 |
+| ------------------------ | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MOCK_PROVIDER_BASE_URL` | opcional, junto com a chave | Raiz `/v1` do provedor `mock`, `http://` ou `https://`, sem barra final. O mock local é `http://localhost:3001/v1`; um cenário fixo do mock vai no caminho (`http://localhost:3001/scenarios/error=500/v1`)                                                                                                                                    |
+| `MOCK_PROVIDER_API_KEY`  | opcional, junto com a URL   | Chave enviada ao mock em `Authorization: Bearer`, sem espaços. Nunca é ecoada no erro de configuração e é redigida no log. O mock aceita qualquer valor                                                                                                                                                                                        |
+| `OPENAI_API_KEY`         | opcional                    | Chave da OpenAI; sem ela, o provedor `openai` não fica configurado nesta instância. Nunca é ecoada no erro de configuração e é redigida no log. Nenhum teste nem a carga a usam                                                                                                                                                                |
+| `OPENAI_BASE_URL`        | `https://api.openai.com/v1` | Raiz `/v1` da OpenAI, só usada quando há `OPENAI_API_KEY`. Os testes a apontam para o mock                                                                                                                                                                                                                                                     |
+| `PROVIDER_TIMEOUT_MS`    | `30000` (100 a 300000)      | Tempo máximo de uma chamada ao provedor, da conexão ao fim do corpo ([ADR 015](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/015-limites-e-erros-do-provedor.md))                                                                                                                                                     |
+| `CHAT_BODY_LIMIT_BYTES`  | `1048576` (1024 a 16777216) | Maior corpo de requisição aceito, em bytes (não em caracteres: acento e emoji ocupam mais de 1 byte em UTF-8). Vale para o servidor inteiro; acima dele a resposta é `413` no formato da OpenAI, antes do parse do JSON ([ADR 015](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/015-limites-e-erros-do-provedor.md)) |
 
 O limite de corpo é checado pelo Fastify ao ler o corpo, antes do guard de autenticação do Nest. Por isso um corpo grande demais recebe `413` mesmo sem chave (e não `401`): um anônimo consegue fazer o gateway ler até `CHAT_BODY_LIMIT_BYTES` antes de ser recusado. Com `content-length` acima do limite, a recusa é imediata, sem ler o corpo; sem `content-length` (_chunked_), o Fastify conta os bytes e corta ao passar do limite.
 
@@ -124,11 +126,11 @@ curl -s localhost:3000/v1/chat/completions -H 'authorization: Bearer <key>' -H '
 # {"error":{"message":"Unrecognized request argument supplied: tools","type":"invalid_request_error","param":"tools","code":"unknown_parameter"}}
 ```
 
-Para ver o `502`, suba o gateway com `PROVIDER_BASE_URL=http://localhost:3001/scenarios/error=500/v1`; para o `504`, com `.../scenarios/error=timeout/v1` e um `PROVIDER_TIMEOUT_MS` baixo.
+Para ver o `502`, suba o gateway com `MOCK_PROVIDER_BASE_URL=http://localhost:3001/scenarios/error=500/v1`; para o `504`, com `.../scenarios/error=timeout/v1` e um `PROVIDER_TIMEOUT_MS` baixo.
 
 ## Demo de pronto: tenant, chave, chat e revogação
 
-Com o Compose `core` de pé, as migrations aplicadas e o gateway rodando (`pnpm dev`) com `PROVIDER_BASE_URL` apontando para o mock:
+Com o Compose `core` de pé, as migrations aplicadas e o gateway rodando (`pnpm dev`) com `MOCK_PROVIDER_BASE_URL` apontando para o mock:
 
 ```bash
 pnpm --filter @portunus/gateway demo                          # http://localhost:3000
@@ -165,7 +167,7 @@ Com o Compose `core` de pé e as migrations aplicadas, suba o gateway em modo de
 ```bash
 pnpm build
 cd apps/gateway
-NODE_ENV=production PROVIDER_BASE_URL=http://localhost:3001/scenarios/latency=50/v1 node --env-file-if-exists=.env dist/main.js > /tmp/gateway.log
+NODE_ENV=production MOCK_PROVIDER_BASE_URL=http://localhost:3001/scenarios/latency=50/v1 node --env-file-if-exists=.env dist/main.js > /tmp/gateway.log
 ```
 
 Em outro terminal, na raiz:
@@ -175,15 +177,15 @@ ADMIN_API_KEY=$(grep ^ADMIN_API_KEY apps/gateway/.env | cut -d= -f2) pnpm load:o
 RATE=500 MEASURED_SECONDS=120 ADMIN_API_KEY=... pnpm load:overhead    # outra taxa e outra janela
 ```
 
-| Variável           | Padrão                             | Para que serve                                                              |
-| ------------------ | ---------------------------------- | --------------------------------------------------------------------------- |
-| `ADMIN_API_KEY`    | obrigatória                        | A mesma do gateway; o `setup()` cria o tenant e a chave com ela             |
-| `RATE`             | `200`                              | Requisições iniciadas por segundo, em cada alvo                             |
-| `MOCK_LATENCY_MS`  | `50`                               | Latência fixa do mock; tem de ser a mesma do `PROVIDER_BASE_URL` do gateway |
-| `WARMUP_SECONDS`   | `15`                               | Aquecimento de cada alvo, fora das estatísticas                             |
-| `MEASURED_SECONDS` | `60`                               | Janela medida de cada alvo                                                  |
-| `GATEWAY_URL`      | `http://host.docker.internal:3000` | Gateway visto de dentro do container do k6; a porta vem de `GATEWAY_PORT`   |
-| `MOCK_URL`         | `http://host.docker.internal:3001` | Mock visto de dentro do container do k6; a porta vem de `MOCK_HOST_PORT`    |
+| Variável           | Padrão                             | Para que serve                                                                   |
+| ------------------ | ---------------------------------- | -------------------------------------------------------------------------------- |
+| `ADMIN_API_KEY`    | obrigatória                        | A mesma do gateway; o `setup()` cria o tenant e a chave com ela                  |
+| `RATE`             | `200`                              | Requisições iniciadas por segundo, em cada alvo                                  |
+| `MOCK_LATENCY_MS`  | `50`                               | Latência fixa do mock; tem de ser a mesma do `MOCK_PROVIDER_BASE_URL` do gateway |
+| `WARMUP_SECONDS`   | `15`                               | Aquecimento de cada alvo, fora das estatísticas                                  |
+| `MEASURED_SECONDS` | `60`                               | Janela medida de cada alvo                                                       |
+| `GATEWAY_URL`      | `http://host.docker.internal:3000` | Gateway visto de dentro do container do k6; a porta vem de `GATEWAY_PORT`        |
+| `MOCK_URL`         | `http://host.docker.internal:3001` | Mock visto de dentro do container do k6; a porta vem de `MOCK_HOST_PORT`         |
 
 Se o gateway não estiver apontando para o mesmo cenário de latência, o `setup()` aborta com a URL esperada.
 

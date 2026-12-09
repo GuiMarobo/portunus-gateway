@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { PROVIDER_REGISTRY, type ProviderRegistry } from '../providers/domain/provider-registry';
+import { ProvidersModule } from '../providers/providers.module';
 import { CreateAliasUseCase } from './application/create-alias.use-case';
 import { GetAliasUseCase } from './application/get-alias.use-case';
 import { ListAliasesUseCase } from './application/list-aliases.use-case';
@@ -7,13 +9,15 @@ import { DrizzleAliasRepository } from './infrastructure/drizzle-alias.repositor
 import { AliasesController } from './presentation/aliases.controller';
 
 @Module({
+  imports: [ProvidersModule],
   controllers: [AliasesController],
   providers: [
     { provide: ALIAS_REPOSITORY, useClass: DrizzleAliasRepository },
     {
       provide: CreateAliasUseCase,
-      useFactory: (repository: AliasRepository) => new CreateAliasUseCase(repository),
-      inject: [ALIAS_REPOSITORY],
+      useFactory: (repository: AliasRepository, providers: ProviderRegistry) =>
+        new CreateAliasUseCase(repository, providers),
+      inject: [ALIAS_REPOSITORY, PROVIDER_REGISTRY],
     },
     {
       provide: ListAliasesUseCase,

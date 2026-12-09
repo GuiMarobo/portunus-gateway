@@ -12,16 +12,16 @@ const REQUEST_ID_HEADER = 'x-request-id';
 const JSON_MEDIA_TYPE = 'application/json';
 const MAX_ERROR_BODY_BYTES = 64 * 1024;
 
-export interface MockProviderOptions {
+export interface OpenAiAdapterOptions {
   readonly baseUrl: string;
   readonly apiKey: string;
   readonly timeoutMs: number;
 }
 
-export class MockProviderAdapter implements LlmProvider {
+export class OpenAiAdapter implements LlmProvider {
   private readonly chatCompletionsUrl: string;
 
-  constructor(private readonly options: MockProviderOptions) {
+  constructor(private readonly options: OpenAiAdapterOptions) {
     this.chatCompletionsUrl = options.baseUrl + CHAT_COMPLETIONS_PATH;
   }
 

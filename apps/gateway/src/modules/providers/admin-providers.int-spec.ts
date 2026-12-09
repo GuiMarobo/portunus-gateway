@@ -38,15 +38,15 @@ describe('GET /admin/providers', () => {
     return fetch(`${baseUrl}/admin/providers`, { headers: credentialHeaders });
   }
 
-  it('lists the providers the migrations put in the catalog, by slug', async () => {
+  it('lists the catalog providers by slug, saying which ones this mock-only instance configures', async () => {
     const response = await listProviders(ADMIN_CREDENTIAL);
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       object: 'list',
       data: [
-        { id: ANY_UUID_V7, slug: 'mock', created_at: ANY_ISO_8601_UTC },
-        { id: ANY_UUID_V7, slug: 'openai', created_at: ANY_ISO_8601_UTC },
+        { id: ANY_UUID_V7, slug: 'mock', configured: true, created_at: ANY_ISO_8601_UTC },
+        { id: ANY_UUID_V7, slug: 'openai', configured: false, created_at: ANY_ISO_8601_UTC },
       ],
     });
   });

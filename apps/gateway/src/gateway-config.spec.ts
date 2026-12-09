@@ -9,7 +9,8 @@ import { GatewayConfig } from './gateway-config';
 import { MemoryLogDestination } from './testing/memory-log-destination';
 import {
   TEST_ADMIN_API_KEY,
-  TEST_PROVIDER_API_KEY,
+  TEST_MOCK_PROVIDER_API_KEY,
+  TEST_OPENAI_API_KEY,
   testEnvironment,
   UNREACHABLE_DATABASE_URL,
   UNREACHABLE_PROVIDER_BASE_URL,
@@ -17,6 +18,8 @@ import {
 } from './testing/test-environment';
 
 const MIN_ADMIN_API_KEY_LENGTH = 32;
+const OPENAI_DEFAULT_BASE_URL = 'https://api.openai.com/v1';
+const NO_MOCK_PROVIDER = { MOCK_PROVIDER_BASE_URL: undefined, MOCK_PROVIDER_API_KEY: undefined };
 
 describe('gateway configuration', () => {
   let app: NestFastifyApplication | undefined;
@@ -44,8 +47,9 @@ describe('gateway configuration', () => {
         AUTH_NEGATIVE_CACHE_TTL_SECONDS: 10,
         API_KEY_LAST_USED_THROTTLE_SECONDS: 60,
         ADMIN_API_KEY: TEST_ADMIN_API_KEY,
-        PROVIDER_BASE_URL: UNREACHABLE_PROVIDER_BASE_URL,
-        PROVIDER_API_KEY: TEST_PROVIDER_API_KEY,
+        MOCK_PROVIDER_BASE_URL: UNREACHABLE_PROVIDER_BASE_URL,
+        MOCK_PROVIDER_API_KEY: TEST_MOCK_PROVIDER_API_KEY,
+        OPENAI_BASE_URL: OPENAI_DEFAULT_BASE_URL,
         PROVIDER_TIMEOUT_MS: 30000,
         CHAT_BODY_LIMIT_BYTES: 1_048_576,
       },
@@ -92,8 +96,25 @@ describe('gateway configuration', () => {
       { ADMIN_API_KEY: 'k'.repeat(MIN_ADMIN_API_KEY_LENGTH) },
     ],
     [
-      { PROVIDER_BASE_URL: 'https://provider.internal:8443/scenarios/error=500/v1' },
-      { PROVIDER_BASE_URL: 'https://provider.internal:8443/scenarios/error=500/v1' },
+      { MOCK_PROVIDER_BASE_URL: 'https://provider.internal:8443/scenarios/error=500/v1' },
+      { MOCK_PROVIDER_BASE_URL: 'https://provider.internal:8443/scenarios/error=500/v1' },
+    ],
+    [
+      {
+        ...NO_MOCK_PROVIDER,
+        OPENAI_API_KEY: TEST_OPENAI_API_KEY,
+        OPENAI_BASE_URL: 'http://openai.internal:3001/v1',
+      },
+      { OPENAI_API_KEY: TEST_OPENAI_API_KEY, OPENAI_BASE_URL: 'http://openai.internal:3001/v1' },
+    ],
+    [
+      { OPENAI_API_KEY: TEST_OPENAI_API_KEY },
+      {
+        MOCK_PROVIDER_BASE_URL: UNREACHABLE_PROVIDER_BASE_URL,
+        MOCK_PROVIDER_API_KEY: TEST_MOCK_PROVIDER_API_KEY,
+        OPENAI_API_KEY: TEST_OPENAI_API_KEY,
+        OPENAI_BASE_URL: OPENAI_DEFAULT_BASE_URL,
+      },
     ],
     [{ PROVIDER_TIMEOUT_MS: '100' }, { PROVIDER_TIMEOUT_MS: 100 }],
     [{ PROVIDER_TIMEOUT_MS: '300000' }, { PROVIDER_TIMEOUT_MS: 300_000 }],
@@ -112,6 +133,39 @@ describe('gateway configuration', () => {
     },
   );
 
+  it.each([
+    [{ OPENAI_API_KEY: '' }, 'OPENAI_API_KEY'],
+    [
+      {
+        MOCK_PROVIDER_BASE_URL: '',
+        MOCK_PROVIDER_API_KEY: '',
+        OPENAI_API_KEY: TEST_OPENAI_API_KEY,
+      },
+      'MOCK_PROVIDER_BASE_URL',
+    ],
+    [
+      {
+        MOCK_PROVIDER_BASE_URL: '',
+        MOCK_PROVIDER_API_KEY: '',
+        OPENAI_API_KEY: TEST_OPENAI_API_KEY,
+      },
+      'MOCK_PROVIDER_API_KEY',
+    ],
+  ] as const)('treats the empty value in %j as %s not being set', async (environment, variable) => {
+    app = await createApp(testEnvironment(environment), new MemoryLogDestination());
+
+    expect(app.get(GatewayConfig)[variable]).toBeUndefined();
+  });
+
+  it('refuses to build the application without any provider configured', async () => {
+    const error = await rejectionOf(
+      createApp(testEnvironment(NO_MOCK_PROVIDER), new MemoryLogDestination()),
+    );
+
+    expect(error).toBeInstanceOf(ConfigValidationError);
+    expect(error.message).toMatch(/^ {2}MOCK_PROVIDER_BASE_URL → .*OPENAI_API_KEY/m);
+  });
+
   it('lists each invalid variable with its reason without echoing the received values', async () => {
     const error = await rejectionOf(
       createApp(
@@ -121,8 +175,10 @@ describe('gateway configuration', () => {
           DATABASE_URL: 'mysql://portunus:secret-password@db.internal/portunus',
           REDIS_URL: 'memcached://default:secret-password@cache.internal:11211',
           ADMIN_API_KEY: 'ptn_secret-admin-key-pasted-from-a-tenant',
-          PROVIDER_BASE_URL: 'ftp://secret-provider.internal/v1',
-          PROVIDER_API_KEY: 'sk-secret provider key',
+          MOCK_PROVIDER_BASE_URL: 'ftp://secret-provider.internal/v1',
+          MOCK_PROVIDER_API_KEY: 'sk-secret mock provider key',
+          OPENAI_API_KEY: 'sk-secret openai key',
+          OPENAI_BASE_URL: 'ftp://secret-openai.internal/v1',
           PROVIDER_TIMEOUT_MS: 'secret-timeout',
         },
         new MemoryLogDestination(),
@@ -137,8 +193,10 @@ describe('gateway configuration', () => {
       expect.stringMatching(/^ {2}DATABASE_URL → \S/),
       expect.stringMatching(/^ {2}REDIS_URL → \S/),
       expect.stringMatching(/^ {2}ADMIN_API_KEY → \S/),
-      expect.stringMatching(/^ {2}PROVIDER_BASE_URL → \S/),
-      expect.stringMatching(/^ {2}PROVIDER_API_KEY → \S/),
+      expect.stringMatching(/^ {2}MOCK_PROVIDER_BASE_URL → \S/),
+      expect.stringMatching(/^ {2}MOCK_PROVIDER_API_KEY → \S/),
+      expect.stringMatching(/^ {2}OPENAI_API_KEY → \S/),
+      expect.stringMatching(/^ {2}OPENAI_BASE_URL → \S/),
       expect.stringMatching(/^ {2}PROVIDER_TIMEOUT_MS → \S/),
     ]);
     expect(error.message).not.toContain('secret');
@@ -184,12 +242,14 @@ describe('gateway configuration', () => {
     ['ADMIN_API_KEY', `ptn_${'k'.repeat(MIN_ADMIN_API_KEY_LENGTH)}`],
     ['ADMIN_API_KEY', `${'k'.repeat(MIN_ADMIN_API_KEY_LENGTH)} k`],
     ['ADMIN_API_KEY', `${'k'.repeat(MIN_ADMIN_API_KEY_LENGTH)}\n`],
-    ['PROVIDER_BASE_URL', undefined],
-    ['PROVIDER_BASE_URL', 'not-a-url'],
-    ['PROVIDER_BASE_URL', 'ftp://provider.internal/v1'],
-    ['PROVIDER_API_KEY', undefined],
-    ['PROVIDER_API_KEY', ''],
-    ['PROVIDER_API_KEY', 'sk-provider-key\n'],
+    ['MOCK_PROVIDER_BASE_URL', undefined],
+    ['MOCK_PROVIDER_BASE_URL', 'not-a-url'],
+    ['MOCK_PROVIDER_BASE_URL', 'ftp://provider.internal/v1'],
+    ['MOCK_PROVIDER_API_KEY', undefined],
+    ['MOCK_PROVIDER_API_KEY', 'sk-provider-key\n'],
+    ['OPENAI_API_KEY', 'sk-openai key'],
+    ['OPENAI_BASE_URL', 'not-a-url'],
+    ['OPENAI_BASE_URL', 'ftp://openai.internal/v1'],
     ['PROVIDER_TIMEOUT_MS', '99'],
     ['PROVIDER_TIMEOUT_MS', '300001'],
     ['PROVIDER_TIMEOUT_MS', 'abc'],

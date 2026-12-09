@@ -139,7 +139,7 @@ function abortUnlessMockLatencyApplies(target, response) {
   if (response.timings.duration < MOCK_LATENCY_MS) {
     exec.test.abort(
       `${target} answered in ${response.timings.duration.toFixed(1)} ms, below the mock latency of ${String(MOCK_LATENCY_MS)} ms: ` +
-        `start the gateway with PROVIDER_BASE_URL=http://localhost:3001/scenarios/latency=${String(MOCK_LATENCY_MS)}/v1`,
+        `start the gateway with MOCK_PROVIDER_BASE_URL=http://localhost:3001/scenarios/latency=${String(MOCK_LATENCY_MS)}/v1`,
     );
   }
 }

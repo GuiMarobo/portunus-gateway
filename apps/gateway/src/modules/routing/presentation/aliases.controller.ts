@@ -6,6 +6,7 @@ import { GetAliasUseCase } from '../application/get-alias.use-case';
 import { ListAliasesUseCase } from '../application/list-aliases.use-case';
 import { AliasNameTakenError } from '../domain/alias-name-taken.error';
 import { AliasNotFoundError } from '../domain/alias-not-found.error';
+import { UnconfiguredProviderError } from '../domain/unconfigured-provider.error';
 import { UnknownProviderError } from '../domain/unknown-provider.error';
 import {
   type AliasListResponse,
@@ -17,6 +18,7 @@ import { type CreateAliasRequest, createAliasRequestSchema } from './create-alia
 
 const ALIAS_NAME_TAKEN_MESSAGE = 'A model alias with this name already exists.';
 const UNKNOWN_PROVIDER_MESSAGE = 'No provider exists with this slug.';
+const UNCONFIGURED_PROVIDER_MESSAGE = 'This provider is not configured on this gateway instance.';
 const ALIAS_NOT_FOUND_MESSAGE = 'No model alias exists with this name.';
 
 function targetProviderParam(targetIndex: number): string {
@@ -33,6 +35,12 @@ function toHttpError(error: unknown): unknown {
   if (error instanceof UnknownProviderError) {
     return openAiErrors.badRequest(
       UNKNOWN_PROVIDER_MESSAGE,
+      targetProviderParam(error.targetIndex),
+    );
+  }
+  if (error instanceof UnconfiguredProviderError) {
+    return openAiErrors.badRequest(
+      UNCONFIGURED_PROVIDER_MESSAGE,
       targetProviderParam(error.targetIndex),
     );
   }

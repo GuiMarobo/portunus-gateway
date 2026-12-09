@@ -1,7 +1,5 @@
 import type { ChatRequest } from '../../inference/domain/chat-request';
 
-export const LLM_PROVIDER = Symbol('LlmProvider');
-
 export const FINISH_REASONS = ['stop', 'length'] as const;
 
 export type FinishReason = (typeof FINISH_REASONS)[number];

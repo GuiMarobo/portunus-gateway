@@ -14,7 +14,7 @@ import type { ProviderCallContext } from './domain/llm-provider';
 import { ProviderNetworkError } from './domain/provider-network.error';
 import { ProviderStatusError } from './domain/provider-status.error';
 import { ProviderTimeoutError } from './domain/provider-timeout.error';
-import { MockProviderAdapter } from './infrastructure/mock-provider.adapter';
+import { OpenAiAdapter } from './infrastructure/openai.adapter';
 
 const PROVIDER_API_KEY = 'integration-test-provider-key';
 const GATEWAY_REQUEST_ID = 'gateway-request-0123';
@@ -43,8 +43,8 @@ interface TestProvider {
   readonly received: ReceivedRequest[];
 }
 
-function adapter(baseUrl: string, timeoutMs = DEFAULT_TIMEOUT_MS): MockProviderAdapter {
-  return new MockProviderAdapter({ baseUrl, apiKey: PROVIDER_API_KEY, timeoutMs });
+function adapter(baseUrl: string, timeoutMs = DEFAULT_TIMEOUT_MS): OpenAiAdapter {
+  return new OpenAiAdapter({ baseUrl, apiKey: PROVIDER_API_KEY, timeoutMs });
 }
 
 function callContext(signal = new AbortController().signal): ProviderCallContext {
@@ -64,7 +64,7 @@ async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
   throw new Error('expected the provider call to reject');
 }
 
-describe('MockProviderAdapter', () => {
+describe('OpenAiAdapter', () => {
   let testServer: Server | undefined;
 
   afterEach(async () => {
@@ -165,7 +165,7 @@ describe('MockProviderAdapter', () => {
       ],
       temperature: 0.2,
       top_p: 0.9,
-      max_tokens: 32,
+      max_completion_tokens: 32,
       stop: ['\n'],
       presence_penalty: 0.1,
       frequency_penalty: 0.3,

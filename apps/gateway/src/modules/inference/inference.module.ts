@@ -4,7 +4,7 @@ import { MONOTONIC_CLOCK, type MonotonicClock } from '../../shared/domain/monoto
 import { RANDOM_SOURCE, type RandomSource } from '../../shared/domain/random-source';
 import { CryptoRandomSource } from '../../shared/infrastructure/crypto-random-source';
 import { PerformanceMonotonicClock } from '../../shared/infrastructure/performance-monotonic-clock';
-import { LLM_PROVIDER, type LlmProvider } from '../providers/domain/llm-provider';
+import { PROVIDER_REGISTRY, type ProviderRegistry } from '../providers/domain/provider-registry';
 import { ProvidersModule } from '../providers/providers.module';
 import { CompleteChatUseCase } from './application/complete-chat.use-case';
 import { InferencePipeline } from './application/inference-pipeline';
@@ -30,10 +30,10 @@ export class InferenceModule {
         { provide: INFERENCE_OBSERVER, useClass: LoggedInferenceObserver },
         {
           provide: INFERENCE_STAGES,
-          useFactory: (provider: LlmProvider): readonly InferenceStage[] => [
-            new ProviderStage(provider),
+          useFactory: (providers: ProviderRegistry): readonly InferenceStage[] => [
+            new ProviderStage(providers),
           ],
-          inject: [LLM_PROVIDER],
+          inject: [PROVIDER_REGISTRY],
         },
         {
           provide: InferencePipeline,

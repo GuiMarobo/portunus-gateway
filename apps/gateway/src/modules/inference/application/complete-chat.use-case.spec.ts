@@ -9,6 +9,7 @@ import { ProviderNetworkError } from '../../providers/domain/provider-network.er
 import { ProviderStatusError } from '../../providers/domain/provider-status.error';
 import { ProviderTimeoutError } from '../../providers/domain/provider-timeout.error';
 import type { ProviderError } from '../../providers/domain/provider.error';
+import type { ProviderRegistry } from '../../providers/domain/provider-registry';
 import type { ChatRequest } from '../domain/chat-request';
 import type { InferenceContext, InferenceInput } from '../domain/inference-context';
 import type { InferenceStage } from '../domain/inference-stage';
@@ -107,13 +108,17 @@ function contextRecorder(seen: InferenceContext[]): InferenceStage {
   };
 }
 
+function registryOf(provider: LlmProvider): ProviderRegistry {
+  return { isConfigured: () => true, get: () => provider };
+}
+
 function completeChat(
   provider: LlmProvider,
   observer: InferenceObserver = new RecordingObserver(),
   stagesBeforeProvider: readonly InferenceStage[] = [],
 ): CompleteChatUseCase {
   return new CompleteChatUseCase(
-    new InferencePipeline([...stagesBeforeProvider, new ProviderStage(provider)]),
+    new InferencePipeline([...stagesBeforeProvider, new ProviderStage(registryOf(provider))]),
     new FixedClock(NOW),
     new SteppingMonotonicClock(),
     fixedRandom,

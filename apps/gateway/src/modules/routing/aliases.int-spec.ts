@@ -18,8 +18,8 @@ const NO_CREDENTIAL = {};
 const MAX_NAME_LENGTH = 64;
 const MAX_TARGETS = 5;
 const TWO_TARGETS = [
-  { provider: 'openai', model: 'gpt-4o-mini' },
   { provider: 'mock', model: 'mock-small' },
+  { provider: 'mock', model: 'mock-large' },
 ];
 
 describe('/admin/aliases', () => {
@@ -156,27 +156,33 @@ describe('/admin/aliases', () => {
     });
   });
 
-  it('answers 400 pointing at the target whose provider is not in the catalog, storing nothing', async () => {
-    const name = uniqueName();
-    const targets = [TWO_TARGETS[0], { provider: 'no-such-provider', model: 'any-model' }];
+  it.each([
+    ['not in the catalog', 'no-such-provider'],
+    ['not configured on this mock-only instance', 'openai'],
+  ])(
+    'answers 400 pointing at the target whose provider is %s, storing nothing',
+    async (_case, provider) => {
+      const name = uniqueName();
+      const targets = [TWO_TARGETS[0], { provider, model: 'any-model' }];
 
-    const response = await createAlias({ name, targets });
-    const listed = await getAliases();
+      const response = await createAlias({ name, targets });
+      const listed = await getAliases();
 
-    expect(response.status).toBe(400);
-    expect(await response.json()).toEqual({
-      error: {
-        message: ANY_MESSAGE,
-        type: 'invalid_request_error',
-        param: 'targets.1.provider',
-        code: null,
-      },
-    });
-    expect(await listed.json()).toEqual({
-      object: 'list',
-      data: expect.not.arrayContaining([expect.objectContaining({ name })]) as unknown,
-    });
-  });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        error: {
+          message: ANY_MESSAGE,
+          type: 'invalid_request_error',
+          param: 'targets.1.provider',
+          code: null,
+        },
+      });
+      expect(await listed.json()).toEqual({
+        object: 'list',
+        data: expect.not.arrayContaining([expect.objectContaining({ name })]) as unknown,
+      });
+    },
+  );
 
   it('answers 404 in the OpenAI format for an alias that does not exist', async () => {
     const response = await getAliases(`/${uniqueName()}`);

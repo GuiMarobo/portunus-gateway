@@ -12,7 +12,7 @@ import {
   startTestInfrastructure,
   type TestInfrastructure,
 } from '../../testing/test-infrastructure';
-import { LLM_PROVIDER, type LlmProvider } from '../providers/domain/llm-provider';
+import { PROVIDER_REGISTRY, type ProviderRegistry } from '../providers/domain/provider-registry';
 
 const LOOPBACK = '127.0.0.1';
 const EPHEMERAL_PORT = 0;
@@ -98,7 +98,9 @@ describe('POST /v1/chat/completions', () => {
 
   beforeAll(async () => {
     infrastructure = await startTestInfrastructure();
-    const environment = infrastructure.environment({ PROVIDER_BASE_URL: mockProviderBaseUrl() });
+    const environment = infrastructure.environment({
+      MOCK_PROVIDER_BASE_URL: mockProviderBaseUrl(),
+    });
     app = await createApp(environment, logs, {
       clock: new FixedClock(NOW),
     });
@@ -235,7 +237,7 @@ describe('POST /v1/chat/completions', () => {
 
   it('keeps the prompt out of the log when an unexpected error escapes the provider', async () => {
     const requestId = `unexpected-${randomUUID()}`;
-    const provider = app?.get<LlmProvider>(LLM_PROVIDER, { strict: false });
+    const provider = app?.get<ProviderRegistry>(PROVIDER_REGISTRY, { strict: false }).get('mock');
     if (provider === undefined) {
       throw new Error('gateway app did not start');
     }
@@ -379,7 +381,7 @@ describe('POST /v1/chat/completions', () => {
       limitedApp = await createApp(
         environmentWith({
           CHAT_BODY_LIMIT_BYTES: String(LOW_BODY_LIMIT_BYTES),
-          PROVIDER_BASE_URL: mockProviderBaseUrl(`latency=${String(MOCK_LATENCY_MS)}`),
+          MOCK_PROVIDER_BASE_URL: mockProviderBaseUrl(`latency=${String(MOCK_LATENCY_MS)}`),
         }),
         logs,
       );
@@ -498,7 +500,7 @@ describe('POST /v1/chat/completions', () => {
     'answers %s with a generic OpenAI server error and logs it without the prompt',
     async (_case, providerBaseUrl, overrides, status, expectedError, providerFailure) => {
       const failingApp = await createApp(
-        environmentWith({ PROVIDER_BASE_URL: providerBaseUrl(), ...overrides }),
+        environmentWith({ MOCK_PROVIDER_BASE_URL: providerBaseUrl(), ...overrides }),
         logs,
       );
       try {
