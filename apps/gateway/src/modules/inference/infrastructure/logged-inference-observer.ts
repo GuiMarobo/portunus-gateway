@@ -4,10 +4,17 @@ import type {
   CompletedInference,
   FailedProviderCall,
   InferenceObserver,
+  UnpricedModel,
 } from '../domain/inference-observer';
+import type { Money } from '../../pricing/domain/money';
 
 const INFERENCE_COMPLETED_MESSAGE = 'inference completed';
 const PROVIDER_CALL_FAILED_MESSAGE = 'provider call failed';
+const PRICE_MISSING_MESSAGE = 'model price missing';
+
+function toLoggedMicroUsd(cost: Money | undefined): number | null {
+  return cost === undefined ? null : Number(cost.microUsd);
+}
 
 @Injectable()
 export class LoggedInferenceObserver implements InferenceObserver {
@@ -26,9 +33,14 @@ export class LoggedInferenceObserver implements InferenceObserver {
         prompt_tokens: inference.promptTokens,
         completion_tokens: inference.completionTokens,
         provider_request_id: inference.providerRequestId,
+        cost_micro_usd: toLoggedMicroUsd(inference.cost),
       },
       INFERENCE_COMPLETED_MESSAGE,
     );
+  }
+
+  priceMissing(model: UnpricedModel): void {
+    this.logger.warn({ provider: model.provider, model: model.model }, PRICE_MISSING_MESSAGE);
   }
 
   providerFailed(failure: FailedProviderCall): void {

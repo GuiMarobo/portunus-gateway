@@ -17,6 +17,7 @@ import { type ChatCompletionResponse, toChatCompletionResponse } from './chat-co
 import { toProviderFailureError } from './provider-failure.response';
 
 const GATEWAY_PROVIDER_HEADER = 'x-gateway-provider';
+const GATEWAY_COST_HEADER = 'x-gateway-cost-usd';
 
 interface HeaderWriter {
   header(name: string, value: string): unknown;
@@ -55,6 +56,9 @@ export class ChatCompletionsController {
         signal: new AbortController().signal,
       });
       reply.header(GATEWAY_PROVIDER_HEADER, completion.provider);
+      if (completion.cost !== undefined) {
+        reply.header(GATEWAY_COST_HEADER, completion.cost.toDollars());
+      }
       return toChatCompletionResponse(completion);
     } catch (error) {
       throw toHttpError(error, body.model);

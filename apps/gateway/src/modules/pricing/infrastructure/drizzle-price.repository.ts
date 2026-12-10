@@ -58,6 +58,11 @@ export class DrizzlePriceRepository implements PriceRepository {
       .orderBy(asc(modelPrices.validFrom));
     return rows.map((row) => toCatalogPrice(provider, row));
   }
+
+  historyOf(provider: string, model: string): Promise<CatalogPrice[]> {
+    return this.historyInStartOrder(provider, model);
+  }
+
   private async insert(providerId: string, price: NewCatalogPrice): Promise<PriceRow> {
     const [created] = await this.connection.db
       .insert(modelPrices)

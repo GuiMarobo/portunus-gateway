@@ -7,11 +7,15 @@ import { createApp } from '../../app.factory';
 import { FixedClock } from '../../testing/fixed-clock';
 import { MemoryLogDestination } from '../../testing/memory-log-destination';
 import { mockProviderBaseUrl } from '../../testing/mock-provider';
+import { SettableClock } from '../../testing/settable-clock';
 import { TEST_ADMIN_API_KEY, UNREACHABLE_PROVIDER_BASE_URL } from '../../testing/test-environment';
 import {
   startTestInfrastructure,
   type TestInfrastructure,
 } from '../../testing/test-infrastructure';
+import { calculateCost } from '../pricing/domain/cost';
+import { findEffectivePrice } from '../pricing/domain/effective-price';
+import { PRICE_CATALOG, type PriceCatalog } from '../pricing/domain/price-catalog';
 import type { LlmProvider } from '../providers/domain/llm-provider';
 import { PROVIDER_REGISTRY, type ProviderRegistry } from '../providers/domain/provider-registry';
 
@@ -39,12 +43,39 @@ const LOW_BODY_LIMIT_BYTES = 2048;
 const MOCK_LATENCY_MS = 1000;
 const TWO_BYTE_CHARACTER = 'é';
 const GATEWAY_PROVIDER_HEADER = 'x-gateway-provider';
+const GATEWAY_COST_HEADER = 'x-gateway-cost-usd';
 const UNCONFIGURED_PROVIDER_ALIAS = 'openai-only';
 const NOT_AN_ALIAS = 'gpt-4o';
+const PRICED_ALIAS = 'rapido';
 const ALIAS_TARGET_MODELS: [alias: string, model: string][] = [
   ['rapido', 'mock-small'],
   ['inteligente', 'mock-large'],
 ];
+const ONE_HOUR_LATER = new Date('2026-12-02T11:00:00.000Z');
+const MICRO_USD_DIGITS = 6;
+
+interface PricePerToken {
+  readonly inputMicroUsd: number;
+  readonly outputMicroUsd: number;
+}
+
+const ONE_AND_TWO_DOLLARS_PER_MILLION: PricePerToken = { inputMicroUsd: 1, outputMicroUsd: 2 };
+const THREE_AND_FIVE_DOLLARS_PER_MILLION: PricePerToken = { inputMicroUsd: 3, outputMicroUsd: 5 };
+const ALIAS_PRICES: [alias: string, model: string, price: PricePerToken][] = [
+  ['rapido', 'mock-small', ONE_AND_TWO_DOLLARS_PER_MILLION],
+  ['inteligente', 'mock-large', THREE_AND_FIVE_DOLLARS_PER_MILLION],
+];
+
+function microUsdByHand(usage: OpenAI.CompletionUsage | undefined, price: PricePerToken): number {
+  if (usage === undefined) {
+    throw new Error('the completion carries no usage');
+  }
+  return usage.prompt_tokens * price.inputMicroUsd + usage.completion_tokens * price.outputMicroUsd;
+}
+
+function belowOneDollarAsText(microUsd: number): string {
+  return `0.${String(microUsd).padStart(MICRO_USD_DIGITS, '0')}`;
+}
 
 const PROVIDER_ERROR = {
   message: 'The model provider failed to process your request.',
@@ -126,6 +157,9 @@ describe('POST /v1/chat/completions', () => {
     for (const [alias, model] of ALIAS_TARGET_MODELS) {
       await createMockAlias(alias, model);
     }
+    for (const [, model, price] of ALIAS_PRICES) {
+      await registerPrice(baseUrl, model, price);
+    }
     await insertAliasTargetingUnconfiguredOpenAi();
   });
 
@@ -151,6 +185,26 @@ describe('POST /v1/chat/completions', () => {
     });
     if (!response.ok) {
       throw new Error(`could not create alias ${name}: ${String(response.status)}`);
+    }
+  }
+
+  async function registerPrice(
+    gatewayUrl: string,
+    model: string,
+    { inputMicroUsd, outputMicroUsd }: PricePerToken,
+  ): Promise<void> {
+    const response = await fetch(`${gatewayUrl}/admin/prices`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({
+        provider: 'mock',
+        model,
+        input_usd_per_1m: String(inputMicroUsd),
+        output_usd_per_1m: String(outputMicroUsd),
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(`could not price ${model}: ${String(response.status)}`);
     }
   }
 
@@ -222,6 +276,91 @@ describe('POST /v1/chat/completions', () => {
       expect(response.headers.get(GATEWAY_PROVIDER_HEADER)).toBe('mock');
     },
   );
+
+  it.each(ALIAS_PRICES)(
+    'charges the alias %s (%s) at its own price: the cost header is its usage priced by hand',
+    async (alias, _model, price) => {
+      const { data: completion, response } = await sdk()
+        .chat.completions.create({ ...MINIMAL_REQUEST, model: alias })
+        .withResponse();
+
+      expect(response.headers.get(GATEWAY_COST_HEADER)).toBe(
+        belowOneDollarAsText(microUsdByHand(completion.usage, price)),
+      );
+    },
+  );
+
+  it('prices the calls after a new price starts with it, while the earlier call instant keeps its cost', async () => {
+    const clock = new SettableClock(NOW);
+    const pricedApp = await createApp(
+      environmentWith({ MOCK_PROVIDER_BASE_URL: mockProviderBaseUrl() }),
+      logs,
+      { clock },
+    );
+    try {
+      await pricedApp.listen(EPHEMERAL_PORT, LOOPBACK);
+      const pricedUrl = await pricedApp.getUrl();
+      const client = new OpenAI({ baseURL: `${pricedUrl}/v1`, apiKey: tenantKey, maxRetries: 0 });
+      const model = `mock-${randomUUID()}`;
+      await createMockAlias(model, model);
+      await registerPrice(pricedUrl, model, ONE_AND_TWO_DOLLARS_PER_MILLION);
+
+      const before = await client.chat.completions
+        .create({ ...MINIMAL_REQUEST, model })
+        .withResponse();
+      clock.set(ONE_HOUR_LATER);
+      await registerPrice(pricedUrl, model, THREE_AND_FIVE_DOLLARS_PER_MILLION);
+      const after = await client.chat.completions
+        .create({ ...MINIMAL_REQUEST, model })
+        .withResponse();
+
+      const costBefore = belowOneDollarAsText(
+        microUsdByHand(before.data.usage, ONE_AND_TWO_DOLLARS_PER_MILLION),
+      );
+      expect(before.response.headers.get(GATEWAY_COST_HEADER)).toBe(costBefore);
+      expect(after.response.headers.get(GATEWAY_COST_HEADER)).toBe(
+        belowOneDollarAsText(microUsdByHand(after.data.usage, THREE_AND_FIVE_DOLLARS_PER_MILLION)),
+      );
+      const history = await pricedApp
+        .get<PriceCatalog>(PRICE_CATALOG, { strict: false })
+        .historyOf('mock', model);
+      const priceAtTheEarlierCall = findEffectivePrice(history, NOW);
+      if (priceAtTheEarlierCall === undefined || before.data.usage === undefined) {
+        throw new Error('the earlier call has no price or no usage');
+      }
+      const recalculated = calculateCost(
+        {
+          inputTokens: before.data.usage.prompt_tokens,
+          outputTokens: before.data.usage.completion_tokens,
+        },
+        priceAtTheEarlierCall,
+      );
+      expect(history).toHaveLength(2);
+      expect(recalculated.toDollars()).toBe(costBefore);
+    } finally {
+      await pricedApp.close();
+    }
+  });
+
+  it('answers an alias without a price with 200 and no cost header, warning with the provider and model', async () => {
+    const requestId = `unpriced-${randomUUID()}`;
+
+    const { data: completion, response } = await sdk()
+      .chat.completions.create(MARKED_REQUEST, { headers: { 'x-request-id': requestId } })
+      .withResponse();
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get(GATEWAY_COST_HEADER)).toBeNull();
+    expect(entriesOf(requestId, WARN_LEVEL)).toMatchObject([
+      { msg: 'model price missing', provider: 'mock', model: MARKED_REQUEST.model },
+    ]);
+    expect(
+      entriesOf(requestId, INFO_LEVEL).find((entry) => entry.msg === 'inference completed'),
+    ).toMatchObject({ cost_micro_usd: null });
+    const allLines = await allLinesOf(requestId);
+    expect(allLines).not.toContain(PROMPT_MARKER);
+    expect(allLines).not.toContain(completion.choices[0]?.message.content);
+  });
 
   it('serves the next call with the new target model right after the alias targets are replaced', async () => {
     const alias = `alias-${randomUUID()}`;
@@ -357,6 +496,7 @@ describe('POST /v1/chat/completions', () => {
         prompt_tokens: completion.usage?.prompt_tokens,
         completion_tokens: MOCK_DEFAULT_COMPLETION_TOKENS,
         provider_request_id: expect.stringMatching(MOCK_REQUEST_ID) as string,
+        cost_micro_usd: microUsdByHand(completion.usage, ONE_AND_TWO_DOLLARS_PER_MILLION),
       }),
     ]);
     expect(completionEntries[0]?.provider_request_id).not.toBe(requestId);
@@ -642,7 +782,7 @@ describe('POST /v1/chat/completions', () => {
       { failure_kind: 'timeout' },
     ],
   ])(
-    'answers %s with a generic OpenAI server error and logs it without the prompt',
+    'answers %s for a priced alias with a generic OpenAI server error, no cost header, and logs it without the prompt',
     async (_case, providerBaseUrl, overrides, status, expectedError, providerFailure) => {
       const failingApp = await createApp(
         environmentWith({ MOCK_PROVIDER_BASE_URL: providerBaseUrl(), ...overrides }),
@@ -658,7 +798,10 @@ describe('POST /v1/chat/completions', () => {
         const requestId = `failure-${randomUUID()}`;
 
         const error = await client.chat.completions
-          .create(MARKED_REQUEST, { headers: { 'x-request-id': requestId } })
+          .create(
+            { ...MARKED_REQUEST, model: PRICED_ALIAS },
+            { headers: { 'x-request-id': requestId } },
+          )
           .then(
             () => undefined,
             (rejection: unknown) => rejection,
@@ -666,6 +809,9 @@ describe('POST /v1/chat/completions', () => {
 
         expect(error).toBeInstanceOf(OpenAI.InternalServerError);
         expect(error).toMatchObject({ status, error: expectedError });
+        const errorHeaders =
+          error instanceof OpenAI.InternalServerError ? error.headers : undefined;
+        expect(errorHeaders?.get(GATEWAY_COST_HEADER)).toBeNull();
         expect(entriesOf(requestId, ERROR_LEVEL)).toMatchObject([
           { request_id: requestId, tenant_id: tenantId, code: expectedError.code },
         ]);
@@ -675,7 +821,7 @@ describe('POST /v1/chat/completions', () => {
             msg: 'provider call failed',
             request_id: requestId,
             tenant_id: tenantId,
-            alias: 'gpt-4o-mini',
+            alias: PRICED_ALIAS,
             duration_ms: expect.any(Number) as number,
           },
         ]);

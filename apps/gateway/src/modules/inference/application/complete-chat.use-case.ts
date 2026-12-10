@@ -24,7 +24,7 @@ export class CompleteChatUseCase {
   async execute(input: InferenceInput): Promise<ChatCompletion> {
     const context: InferenceContext = { ...input, acceptedAt: this.clock.now() };
     const startedAtMs = this.monotonicClock.nowMs();
-    const { target, completion } = await this.runPipeline(context, startedAtMs);
+    const { target, completion, cost } = await this.runPipeline(context, startedAtMs);
     const { promptTokens, completionTokens } = completion.usage;
     this.observer.completed({
       alias: context.request.model,
@@ -34,6 +34,7 @@ export class CompleteChatUseCase {
       promptTokens,
       completionTokens,
       providerRequestId: completion.providerRequestId,
+      cost,
     });
     return {
       id: generateCompletionId(this.random),
@@ -43,6 +44,7 @@ export class CompleteChatUseCase {
       message: { role: 'assistant', content: completion.content },
       finishReason: completion.finishReason,
       usage: { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens },
+      cost,
     };
   }
 

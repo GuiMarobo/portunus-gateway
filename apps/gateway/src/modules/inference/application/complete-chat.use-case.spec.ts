@@ -22,7 +22,10 @@ import type {
 } from '../domain/inference-observer';
 import type { MonotonicClock } from '../../../shared/domain/monotonic-clock';
 import { FixedClock } from '../../../testing/fixed-clock';
+import { Money } from '../../pricing/domain/money';
+import type { PriceCatalog } from '../../pricing/domain/price-catalog';
 import { CompleteChatUseCase } from './complete-chat.use-case';
+import { CostStage } from './cost.stage';
 import { InferencePipeline } from './inference-pipeline';
 import { ProviderStage } from './provider.stage';
 import { RouterStage } from './router.stage';
@@ -99,6 +102,31 @@ class RecordingObserver implements InferenceObserver {
   providerFailed(failure: FailedProviderCall): void {
     this.providerFailures.push(failure);
   }
+
+  priceMissing(): void {
+    return;
+  }
+}
+
+const NO_PRICES: PriceCatalog = { historyOf: () => Promise.resolve([]) };
+
+function catalogPricingFirstTarget(): PriceCatalog {
+  const input = Money.parseDollars('1');
+  const output = Money.parseDollars('2');
+  if (input === undefined || output === undefined) {
+    throw new Error('invalid price in test');
+  }
+  const history = [
+    {
+      inputPerMillionTokens: input,
+      outputPerMillionTokens: output,
+      validFrom: new Date('2026-12-01T00:00:00.000Z'),
+    },
+  ];
+  return {
+    historyOf: (provider, model) =>
+      Promise.resolve(provider === 'openai' && model === 'gpt-4o' ? history : []),
+  };
 }
 
 function contextRecorder(seen: InferenceContext[]): InferenceStage {
@@ -149,11 +177,13 @@ function completeChat(
   provider: LlmProvider,
   observer: InferenceObserver = new RecordingObserver(),
   stagesBeforeRouter: readonly InferenceStage[] = [],
+  prices: PriceCatalog = NO_PRICES,
 ): CompleteChatUseCase {
   return new CompleteChatUseCase(
     new InferencePipeline([
       ...stagesBeforeRouter,
       new RouterStage(aliasCatalog),
+      new CostStage(prices, observer),
       new ProviderStage(registryWithFirstTargetProvider(provider)),
     ]),
     new FixedClock(NOW),
@@ -198,6 +228,26 @@ describe('CompleteChatUseCase', () => {
       },
     ]);
   });
+
+  it.each<[string, PriceCatalog, bigint | undefined]>([
+    ['a priced model with its cost', catalogPricingFirstTarget(), 22n],
+    ['an unpriced model with an unknown cost', NO_PRICES, undefined],
+  ])(
+    'hands the completion and the completed inference of %s',
+    async (_case, prices, expectedMicroUsd) => {
+      const provider = new FakeProvider(() => Promise.resolve(PROVIDER_ANSWER));
+      const observer = new RecordingObserver();
+
+      const completion = await completeChat(provider, observer, [], prices).execute(INPUT);
+
+      expect(completion.cost?.microUsd).toBe(expectedMicroUsd);
+      expect(observer.completions.map((inference) => inference.cost?.microUsd)).toEqual([
+        expectedMicroUsd,
+      ]);
+      expect(completion).toHaveProperty('cost');
+      expect(observer.completions[0]).toHaveProperty('cost');
+    },
+  );
 
   it.each<
     [
