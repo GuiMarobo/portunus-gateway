@@ -40,7 +40,6 @@ services:
       dockerfile: apps/mock-provider/Dockerfile
       args:
         NODE_IMAGE: ${NODE_IMAGE:?NODE_IMAGE must be set in infra/.env}
-    image: portunus/mock-provider:dev
     profiles: [core, full]
     environment:
       HOST: 0.0.0.0
@@ -54,8 +53,8 @@ services:
     command: ['run', '/load-tests/chat-completions-overhead.js']
     environment:
       - ADMIN_API_KEY
-      - GATEWAY_URL
-      - MOCK_URL
+      - GATEWAY_URL=${GATEWAY_URL:-http://host.docker.internal:${GATEWAY_PORT:-3000}}
+      - MOCK_URL=${MOCK_URL:-http://host.docker.internal:${MOCK_HOST_PORT:-3001}}
       - MOCK_LATENCY_MS
       - RATE
       - WARMUP_SECONDS

@@ -18,9 +18,9 @@ Toda rota `/v1` exige `Authorization: Bearer <qualquer token não vazio>` (o esq
 **No Compose** (perfil `core`, junto do Postgres e do Redis), na porta `3001` do host:
 
 ```bash
-docker compose -f infra/docker-compose.yml --profile core up -d --wait
-docker compose -f infra/docker-compose.yml --profile core up -d --wait --build   # depois de mudar o código do mock
-MOCK_HOST_PORT=3101 docker compose -f infra/docker-compose.yml --profile core up -d --wait   # se 3001 estiver ocupada
+pnpm compose --profile core up -d --wait
+pnpm compose --profile core up -d --wait --build   # depois de mudar o código do mock
+MOCK_HOST_PORT=3101 pnpm compose --profile core up -d --wait   # se 3001 estiver ocupada
 ```
 
 **No host**, para iterar sem reconstruir a imagem (compila com `tsc -b` em watch e reinicia com `node --watch`):

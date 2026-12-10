@@ -20,7 +20,7 @@ pnpm lint
 pnpm test        # unitários, sem Docker
 pnpm test:int    # integração, exige Docker (constrói a imagem do mock uma vez por execução)
 
-docker compose -f infra/docker-compose.yml --profile core up -d --wait
+pnpm compose --profile core up -d --wait
 cp apps/gateway/.env.example apps/gateway/.env
 pnpm db:migrate  # cria as tabelas; o gateway nunca migra sozinho na subida
 pnpm dev
@@ -47,7 +47,21 @@ pnpm --filter @portunus/mock-provider demo
 Como forçar falhas por requisição (header `x-mock-scenario`, prefixo de caminho ou ambiente) está no [README do mock](./apps/mock-provider/README.md).
 
 - **Porta ocupada:** se 5432, 6379 ou 3001 já estiverem em uso, suba o Compose com `POSTGRES_HOST_PORT=55432`, `REDIS_HOST_PORT=56379` ou `MOCK_HOST_PORT=3101` (e passe a URL à demo: `pnpm --filter @portunus/mock-provider demo http://localhost:3101/v1`).
-- **Encerrar:** `Ctrl+C` no `pnpm dev` dispara o graceful shutdown; `docker compose -f infra/docker-compose.yml --profile core down` derruba a infra (`-v` apaga os volumes).
+- **Encerrar:** `Ctrl+C` no `pnpm dev` dispara o graceful shutdown; `pnpm compose --profile core down` derruba a infra (`-v` apaga os volumes).
+
+### Vários checkouts ao mesmo tempo
+
+`pnpm compose` é o `docker compose -f infra/docker-compose.yml` com dois arquivos de ambiente: o [infra/.env](./infra/.env) (versões das imagens, versionado) e, se existir, o `infra/.env.local` (ignorado pelo git). Para rodar dois checkouts (worktrees) do repo ao mesmo tempo sem que um derrube ou reconstrua a infra do outro, dê a cada um o seu `infra/.env.local`:
+
+```bash
+COMPOSE_PROJECT_NAME=portunus-outro # containers, volumes, rede e imagem do mock próprios
+POSTGRES_HOST_PORT=5442
+REDIS_HOST_PORT=6389
+MOCK_HOST_PORT=3011
+GATEWAY_PORT=3010 # lido pelo k6 do load:overhead
+```
+
+Ajuste as mesmas portas no `apps/gateway/.env` (`PORT`, `DATABASE_URL`, `REDIS_URL` e `MOCK_PROVIDER_BASE_URL`). Sem o arquivo, nada muda: projeto `portunus` e portas padrão. O `docker compose` direto, sem o `pnpm compose`, ignora o `infra/.env.local`.
 
 ## Configuração do gateway
 
@@ -168,8 +182,8 @@ RATE=500 MEASURED_SECONDS=120 ADMIN_API_KEY=... pnpm load:overhead    # outra ta
 | `MOCK_LATENCY_MS`  | `50`                               | Latência fixa do mock; tem de ser a mesma do `PROVIDER_BASE_URL` do gateway |
 | `WARMUP_SECONDS`   | `15`                               | Aquecimento de cada alvo, fora das estatísticas                             |
 | `MEASURED_SECONDS` | `60`                               | Janela medida de cada alvo                                                  |
-| `GATEWAY_URL`      | `http://host.docker.internal:3000` | Gateway visto de dentro do container do k6                                  |
-| `MOCK_URL`         | `http://host.docker.internal:3001` | Mock visto de dentro do container do k6                                     |
+| `GATEWAY_URL`      | `http://host.docker.internal:3000` | Gateway visto de dentro do container do k6; a porta vem de `GATEWAY_PORT`   |
+| `MOCK_URL`         | `http://host.docker.internal:3001` | Mock visto de dentro do container do k6; a porta vem de `MOCK_HOST_PORT`    |
 
 Se o gateway não estiver apontando para o mesmo cenário de latência, o `setup()` aborta com a URL esperada.
 
