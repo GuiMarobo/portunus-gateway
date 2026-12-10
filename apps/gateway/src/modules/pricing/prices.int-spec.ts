@@ -174,6 +174,18 @@ describe('/admin/prices', () => {
     });
   });
 
+  it('finds a price by the same padded model name it was registered with', async () => {
+    const paddedModel = ` ${uniqueModel()} `;
+    await registerPrice(validPrice(paddedModel));
+
+    const response = await listPrices({ provider: 'mock', model: paddedModel });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      data: [{ model: paddedModel.trim(), valid_from: NOW.toISOString() }],
+    });
+  });
+
   it('lists an empty history for a model without prices', async () => {
     const response = await listPrices({ provider: 'mock', model: uniqueModel() });
 
