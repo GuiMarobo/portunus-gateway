@@ -20,6 +20,8 @@ const CONFIGURATION_ENTRY_POINTS = [
 
 const K6_SCRIPTS = ['load-tests/**/*.js'];
 
+const NODE_TOOLING_SCRIPTS = ['scripts/**/*.mjs'];
+
 const NETWORK_GLOBALS_RESTRICTION = [
   'error',
   {
@@ -72,6 +74,13 @@ export default defineConfig(
     extends: [tseslint.configs.disableTypeChecked],
     languageOptions: {
       globals: { __ENV: 'readonly' },
+    },
+  },
+  {
+    files: NODE_TOOLING_SCRIPTS,
+    extends: [tseslint.configs.disableTypeChecked],
+    languageOptions: {
+      globals: { process: 'readonly' },
     },
   },
   {
