@@ -12,6 +12,7 @@ import {
   type SQL,
 } from '@portunus/database';
 import { DatabaseConnection } from '../../../database-connection';
+import type { AliasCatalog } from '../domain/alias-catalog';
 import { AliasNameTakenError } from '../domain/alias-name-taken.error';
 import type { AliasRepository } from '../domain/alias.repository';
 import type { AliasTarget, ModelAlias, NewModelAlias } from '../domain/model-alias';
@@ -47,7 +48,7 @@ interface AliasWithTargetRow {
 }
 
 @Injectable()
-export class DrizzleAliasRepository implements AliasRepository {
+export class DrizzleAliasRepository implements AliasRepository, AliasCatalog {
   constructor(private readonly connection: DatabaseConnection) {}
 
   async create(alias: NewModelAlias): Promise<ModelAlias> {
@@ -68,6 +69,10 @@ export class DrizzleAliasRepository implements AliasRepository {
   async findByName(name: string): Promise<ModelAlias | undefined> {
     const [alias] = await this.selectAliases(eq(modelAliases.name, name));
     return alias;
+  }
+
+  async targetsOf(aliasName: string): Promise<readonly AliasTarget[] | undefined> {
+    return (await this.findByName(aliasName))?.targets;
   }
 
   private async insert(transaction: Transaction, alias: NewModelAlias): Promise<ModelAlias> {

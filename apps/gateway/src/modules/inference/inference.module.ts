@@ -6,9 +6,12 @@ import { CryptoRandomSource } from '../../shared/infrastructure/crypto-random-so
 import { PerformanceMonotonicClock } from '../../shared/infrastructure/performance-monotonic-clock';
 import { PROVIDER_REGISTRY, type ProviderRegistry } from '../providers/domain/provider-registry';
 import { ProvidersModule } from '../providers/providers.module';
+import { ALIAS_CATALOG, type AliasCatalog } from '../routing/domain/alias-catalog';
+import { RoutingModule } from '../routing/routing.module';
 import { CompleteChatUseCase } from './application/complete-chat.use-case';
 import { InferencePipeline } from './application/inference-pipeline';
 import { ProviderStage } from './application/provider.stage';
+import { RouterStage } from './application/router.stage';
 import { INFERENCE_OBSERVER, type InferenceObserver } from './domain/inference-observer';
 import type { InferenceStage } from './domain/inference-stage';
 import { LoggedInferenceObserver } from './infrastructure/logged-inference-observer';
@@ -21,7 +24,7 @@ export class InferenceModule {
   static register(clock: Clock): DynamicModule {
     return {
       module: InferenceModule,
-      imports: [ProvidersModule],
+      imports: [ProvidersModule, RoutingModule],
       controllers: [ChatCompletionsController],
       providers: [
         { provide: CLOCK, useValue: clock },
@@ -30,10 +33,11 @@ export class InferenceModule {
         { provide: INFERENCE_OBSERVER, useClass: LoggedInferenceObserver },
         {
           provide: INFERENCE_STAGES,
-          useFactory: (providers: ProviderRegistry): readonly InferenceStage[] => [
-            new ProviderStage(providers),
-          ],
-          inject: [PROVIDER_REGISTRY],
+          useFactory: (
+            aliases: AliasCatalog,
+            providers: ProviderRegistry,
+          ): readonly InferenceStage[] => [new RouterStage(aliases), new ProviderStage(providers)],
+          inject: [ALIAS_CATALOG, PROVIDER_REGISTRY],
         },
         {
           provide: InferencePipeline,

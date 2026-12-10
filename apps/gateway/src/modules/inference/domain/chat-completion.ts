@@ -10,6 +10,7 @@ export interface ChatCompletion {
   readonly id: string;
   readonly created: number;
   readonly model: string;
+  readonly provider: string;
   readonly message: { readonly role: 'assistant'; readonly content: string };
   readonly finishReason: FinishReason;
   readonly usage: ChatCompletionUsage;

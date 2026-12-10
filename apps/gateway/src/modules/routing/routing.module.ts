@@ -4,6 +4,7 @@ import { ProvidersModule } from '../providers/providers.module';
 import { CreateAliasUseCase } from './application/create-alias.use-case';
 import { GetAliasUseCase } from './application/get-alias.use-case';
 import { ListAliasesUseCase } from './application/list-aliases.use-case';
+import { ALIAS_CATALOG } from './domain/alias-catalog';
 import { ALIAS_REPOSITORY, type AliasRepository } from './domain/alias.repository';
 import { DrizzleAliasRepository } from './infrastructure/drizzle-alias.repository';
 import { AliasesController } from './presentation/aliases.controller';
@@ -13,6 +14,7 @@ import { AliasesController } from './presentation/aliases.controller';
   controllers: [AliasesController],
   providers: [
     { provide: ALIAS_REPOSITORY, useClass: DrizzleAliasRepository },
+    { provide: ALIAS_CATALOG, useExisting: ALIAS_REPOSITORY },
     {
       provide: CreateAliasUseCase,
       useFactory: (repository: AliasRepository, providers: ProviderRegistry) =>
@@ -30,5 +32,6 @@ import { AliasesController } from './presentation/aliases.controller';
       inject: [ALIAS_REPOSITORY],
     },
   ],
+  exports: [ALIAS_CATALOG],
 })
 export class RoutingModule {}

@@ -18,6 +18,8 @@ export class LoggedInferenceObserver implements InferenceObserver {
   completed(inference: CompletedInference): void {
     this.logger.info(
       {
+        alias: inference.alias,
+        provider: inference.provider,
         model: inference.model,
         status: HttpStatus.OK,
         duration_ms: inference.durationMs,
@@ -32,7 +34,7 @@ export class LoggedInferenceObserver implements InferenceObserver {
   providerFailed(failure: FailedProviderCall): void {
     this.logger.warn(
       {
-        model: failure.model,
+        alias: failure.alias,
         failure_kind: failure.failureKind,
         provider_status: failure.providerStatus,
         provider_error_code: failure.providerErrorCode,

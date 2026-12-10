@@ -3,6 +3,7 @@ export type OpenAiErrorType = 'invalid_request_error' | 'server_error' | 'api_er
 export type OpenAiErrorCode =
   | 'invalid_api_key'
   | 'conflict'
+  | 'model_not_found'
   | 'service_unavailable'
   | 'unknown_parameter'
   | 'unsupported_parameter'
@@ -34,6 +35,7 @@ const HTTP_STATUS = {
 
 const INTERNAL_ERROR_MESSAGE = 'The server had an error while processing your request.';
 const UNKNOWN_PARAMETER_MESSAGE_PREFIX = 'Unrecognized request argument supplied: ';
+const MODEL_PARAM = 'model';
 const PROVIDER_ERROR_MESSAGE = 'The model provider failed to process your request.';
 const PROVIDER_TIMEOUT_MESSAGE =
   'The model provider did not respond in time. Please retry your request.';
@@ -83,6 +85,13 @@ export const openAiErrors = {
     invalidRequest(HTTP_STATUS.unauthorized, message, null, 'invalid_api_key'),
   notFound: (message: string): OpenAiError =>
     invalidRequest(HTTP_STATUS.notFound, message, null, null),
+  modelNotFound: (model: string): OpenAiError =>
+    invalidRequest(
+      HTTP_STATUS.notFound,
+      `The model \`${model}\` does not exist or you do not have access to it.`,
+      MODEL_PARAM,
+      'model_not_found',
+    ),
   conflict: (message: string): OpenAiError =>
     invalidRequest(HTTP_STATUS.conflict, message, null, 'conflict'),
   internal: (status: number = HTTP_STATUS.internalServerError): OpenAiError =>

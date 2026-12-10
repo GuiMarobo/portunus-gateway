@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { ProviderCompletion } from '../../providers/domain/llm-provider';
 import { ProviderTimeoutError } from '../../providers/domain/provider-timeout.error';
+import type { InferenceAnswer } from '../domain/inference-answer';
 import type { InferenceContext } from '../domain/inference-context';
 import type { InferenceStage, NextStage } from '../domain/inference-stage';
 import { InferencePipeline } from './inference-pipeline';
@@ -18,22 +18,25 @@ const CONTEXT: InferenceContext = {
   acceptedAt: new Date('2026-12-02T10:00:00.000Z'),
 };
 
-const PROVIDER_ANSWER: ProviderCompletion = {
-  content: 'Hello from the provider',
-  finishReason: 'stop',
-  model: 'gpt-4o',
-  usage: { promptTokens: 12, completionTokens: 5 },
-  providerRequestId: 'provider-req-1',
+const PROVIDER_ANSWER: InferenceAnswer = {
+  target: { provider: 'mock', model: 'gpt-4o' },
+  completion: {
+    content: 'Hello from the provider',
+    finishReason: 'stop',
+    model: 'gpt-4o',
+    usage: { promptTokens: 12, completionTokens: 5 },
+    providerRequestId: 'provider-req-1',
+  },
 };
 
 function stage(
   name: string,
-  handle: (context: InferenceContext, next: NextStage) => Promise<ProviderCompletion>,
+  handle: (context: InferenceContext, next: NextStage) => Promise<InferenceAnswer>,
 ): InferenceStage {
   return { name, handle };
 }
 
-function answering(name: string, answer: ProviderCompletion): InferenceStage {
+function answering(name: string, answer: InferenceAnswer): InferenceStage {
   return stage(name, () => Promise.resolve(answer));
 }
 
@@ -64,7 +67,10 @@ describe('InferencePipeline', () => {
 
   it('stops at a stage that answers without calling next', async () => {
     const visited: string[] = [];
-    const cachedAnswer = { ...PROVIDER_ANSWER, content: 'Hello from the cache' };
+    const cachedAnswer = {
+      ...PROVIDER_ANSWER,
+      completion: { ...PROVIDER_ANSWER.completion, content: 'Hello from the cache' },
+    };
     const pipeline = new InferencePipeline([
       recordingPassThrough('first', visited),
       answering('cache', cachedAnswer),
@@ -81,14 +87,17 @@ describe('InferencePipeline', () => {
     const pipeline = new InferencePipeline([
       stage('cost', async (context, next) => {
         const answer = await next(context);
-        return { ...answer, content: `${answer.content} (priced)` };
+        return {
+          ...answer,
+          completion: { ...answer.completion, content: `${answer.completion.content} (priced)` },
+        };
       }),
       answering('provider', PROVIDER_ANSWER),
     ]);
 
     const answer = await pipeline.run(CONTEXT);
 
-    expect(answer.content).toBe('Hello from the provider (priced)');
+    expect(answer.completion.content).toBe('Hello from the provider (priced)');
   });
 
   it('hands the next stage the new context a stage passes to next, leaving the received one intact', async () => {

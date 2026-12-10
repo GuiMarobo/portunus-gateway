@@ -1,4 +1,5 @@
 import type { AuthenticatedTenant } from '../../auth/domain/authenticated-tenant';
+import type { AliasTarget } from '../../routing/domain/model-alias';
 import type { ChatRequest } from './chat-request';
 
 export interface InferenceInput {
@@ -10,4 +11,5 @@ export interface InferenceInput {
 
 export interface InferenceContext extends InferenceInput {
   readonly acceptedAt: Date;
+  readonly target?: AliasTarget;
 }

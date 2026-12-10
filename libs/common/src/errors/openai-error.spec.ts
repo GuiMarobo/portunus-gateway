@@ -27,6 +27,17 @@ describe('OpenAI error factories', () => {
       { message: 'Tenant not found.', type: 'invalid_request_error', param: null, code: null },
     ],
     [
+      'model not found',
+      openAiErrors.modelNotFound('gpt-4o'),
+      404,
+      {
+        message: 'The model `gpt-4o` does not exist or you do not have access to it.',
+        type: 'invalid_request_error',
+        param: 'model',
+        code: 'model_not_found',
+      },
+    ],
+    [
       'conflict',
       openAiErrors.conflict('Tenant already exists.'),
       409,

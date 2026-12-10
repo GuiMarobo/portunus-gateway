@@ -164,6 +164,22 @@ describe('with Postgres down', () => {
     });
   });
 
+  it('answers 503 on inference when the alias catalog cannot be read', async () => {
+    const { app, cached } = started();
+
+    const response = await app.inject({
+      method: 'POST',
+      url: '/v1/chat/completions',
+      headers: { authorization: `Bearer ${cached.key}` },
+      payload: { model: 'rapido', messages: [{ role: 'user', content: 'Hi' }] },
+    });
+
+    expect(response.statusCode).toBe(503);
+    expect(response.json()).toMatchObject({
+      error: { type: 'server_error', code: 'service_unavailable' },
+    });
+  });
+
   it('answers 503 on admin routes', async () => {
     const { app, cached } = started();
 
