@@ -5,6 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../app.factory';
 import { MemoryLogDestination } from '../../testing/memory-log-destination';
 import { TEST_ADMIN_API_KEY, testEnvironment } from '../../testing/test-environment';
+import { ALIAS_REPOSITORY, type AliasRepository } from './domain/alias.repository';
+import { UnknownProviderError } from './domain/unknown-provider.error';
 
 const LOOPBACK = '127.0.0.1';
 const EPHEMERAL_PORT = 0;
@@ -21,6 +23,12 @@ const TWO_TARGETS = [
   { provider: 'mock', model: 'mock-small' },
   { provider: 'mock', model: 'mock-large' },
 ];
+const REPLACEMENT_TARGETS = [
+  { provider: 'mock', model: 'mock-medium' },
+  { provider: 'mock', model: 'mock-small' },
+  { provider: 'mock', model: 'mock-tiny' },
+];
+const PAST_TIMESTAMP = '2026-01-01T00:00:00.000Z';
 
 describe('/admin/aliases', () => {
   let database: TestDatabase | undefined;
@@ -58,6 +66,43 @@ describe('/admin/aliases', () => {
     credentialHeaders: Record<string, string> = ADMIN_CREDENTIAL,
   ): Promise<Response> {
     return fetch(`${baseUrl}/admin/aliases${path}`, { headers: credentialHeaders });
+  }
+
+  function replaceTargets(
+    name: string,
+    body: unknown,
+    credentialHeaders: Record<string, string> = ADMIN_CREDENTIAL,
+  ): Promise<Response> {
+    return fetch(`${baseUrl}/admin/aliases/${name}/targets`, {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', ...credentialHeaders },
+      body: JSON.stringify(body),
+    });
+  }
+
+  function deleteAlias(
+    name: string,
+    credentialHeaders: Record<string, string> = ADMIN_CREDENTIAL,
+  ): Promise<Response> {
+    return fetch(`${baseUrl}/admin/aliases/${name}`, {
+      method: 'DELETE',
+      headers: credentialHeaders,
+    });
+  }
+
+  function aliasRepository(): AliasRepository {
+    if (app === undefined) {
+      throw new Error('gateway app did not start');
+    }
+    return app.get<AliasRepository>(ALIAS_REPOSITORY, { strict: false });
+  }
+
+  async function createBackdatedAlias(name: string): Promise<void> {
+    await createAlias({ name, targets: TWO_TARGETS });
+    await database?.query(
+      'UPDATE model_aliases SET created_at = $2, updated_at = $2 WHERE name = $1',
+      [name, PAST_TIMESTAMP],
+    );
   }
 
   function targetsOf(count: number): { provider: string; model: string }[] {
@@ -184,16 +229,124 @@ describe('/admin/aliases', () => {
     },
   );
 
-  it('answers 404 in the OpenAI format for an alias that does not exist', async () => {
-    const response = await getAliases(`/${uniqueName()}`);
+  it.each([
+    ['targets is empty', { targets: [] }, 'targets'],
+    ['a target model is empty', { targets: [{ provider: 'mock', model: '' }] }, 'targets.0.model'],
+  ])(
+    'answers 400 to a targets replacement pointing at the field when %s',
+    async (_case, body, param) => {
+      const name = uniqueName();
+      await createAlias({ name, targets: TWO_TARGETS });
 
-    expect(response.status).toBe(404);
+      const response = await replaceTargets(name, body);
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({
+        error: { message: ANY_MESSAGE, type: 'invalid_request_error', param, code: null },
+      });
+    },
+  );
+
+  it('keeps the old targets and update date when the middle target names an unusable provider', async () => {
+    const name = uniqueName();
+    await createBackdatedAlias(name);
+    const targets = [
+      REPLACEMENT_TARGETS[0],
+      { provider: 'openai', model: 'any-model' },
+      TWO_TARGETS[1],
+    ];
+
+    const response = await replaceTargets(name, { targets });
+    const after = await (await getAliases(`/${name}`)).json();
+
+    expect(response.status).toBe(400);
     expect(await response.json()).toEqual({
-      error: { message: ANY_MESSAGE, type: 'invalid_request_error', param: null, code: null },
+      error: {
+        message: ANY_MESSAGE,
+        type: 'invalid_request_error',
+        param: 'targets.1.provider',
+        code: null,
+      },
     });
+    expect(after).toMatchObject({ targets: TWO_TARGETS, updated_at: PAST_TIMESTAMP });
+  });
+
+  it('rolls the whole replacement back when a target fails after the alias row was touched', async () => {
+    const name = uniqueName();
+    await createBackdatedAlias(name);
+    const before = await (await getAliases(`/${name}`)).json();
+    const targets = [
+      { provider: 'mock', model: 'mock-medium' },
+      { provider: 'no-such-provider', model: 'any-model' },
+      { provider: 'mock', model: 'mock-tiny' },
+    ];
+
+    await expect(aliasRepository().replaceTargets(name, targets)).rejects.toThrow(
+      UnknownProviderError,
+    );
+    const after = await (await getAliases(`/${name}`)).json();
+
+    expect(after).toEqual(before);
+    expect(after).toMatchObject({ targets: TWO_TARGETS, updated_at: PAST_TIMESTAMP });
+  });
+
+  it('deletes an alias with 204, after which it is no longer found', async () => {
+    const name = uniqueName();
+    await createAlias({ name, targets: TWO_TARGETS });
+
+    const deleted = await deleteAlias(name);
+    const fetched = await getAliases(`/${name}`);
+
+    expect(deleted.status).toBe(204);
+    expect(await deleted.text()).toBe('');
+    expect(fetched.status).toBe(404);
   });
 
   it.each([
+    ['GET /admin/aliases/:name', () => getAliases(`/${uniqueName()}`)],
+    [
+      'PUT /admin/aliases/:name/targets',
+      () => replaceTargets(uniqueName(), { targets: TWO_TARGETS }),
+    ],
+    ['DELETE /admin/aliases/:name', () => deleteAlias(uniqueName())],
+  ])(
+    'answers 404 in the OpenAI format to %s for an alias that does not exist',
+    async (_route, send) => {
+      const response = await send();
+
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({
+        error: { message: ANY_MESSAGE, type: 'invalid_request_error', param: null, code: null },
+      });
+    },
+  );
+
+  it('replaces the targets in the order sent and moves only the update date forward', async () => {
+    const name = uniqueName();
+    await createBackdatedAlias(name);
+
+    const replaced = await replaceTargets(name, { targets: REPLACEMENT_TARGETS });
+    const fetched = await getAliases(`/${name}`);
+
+    expect(replaced.status).toBe(200);
+    const replacedAlias = (await replaced.json()) as { updated_at: string };
+    expect(replacedAlias).toEqual({
+      id: ANY_UUID_V7,
+      name,
+      targets: REPLACEMENT_TARGETS,
+      created_at: PAST_TIMESTAMP,
+      updated_at: ANY_ISO_8601_UTC,
+    });
+    expect(Date.parse(replacedAlias.updated_at)).toBeGreaterThan(Date.parse(PAST_TIMESTAMP));
+    expect(await fetched.json()).toEqual(replacedAlias);
+  });
+
+  it.each([
+    [
+      'PUT /admin/aliases/:name/targets',
+      () => replaceTargets(uniqueName(), { targets: TWO_TARGETS }, NO_CREDENTIAL),
+    ],
+    ['DELETE /admin/aliases/:name', () => deleteAlias(uniqueName(), NO_CREDENTIAL)],
     [
       'POST /admin/aliases',
       () => createAlias({ name: uniqueName(), targets: TWO_TARGETS }, NO_CREDENTIAL),

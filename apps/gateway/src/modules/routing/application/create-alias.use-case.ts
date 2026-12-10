@@ -1,9 +1,7 @@
 import type { ProviderRegistry } from '../../providers/domain/provider-registry';
 import type { AliasRepository } from '../domain/alias.repository';
 import type { ModelAlias, NewModelAlias } from '../domain/model-alias';
-import { UnconfiguredProviderError } from '../domain/unconfigured-provider.error';
-
-const NOT_FOUND_INDEX = -1;
+import { ensureTargetsConfigured } from './ensure-targets-configured';
 
 export class CreateAliasUseCase {
   constructor(
@@ -12,12 +10,7 @@ export class CreateAliasUseCase {
   ) {}
 
   async execute(alias: NewModelAlias): Promise<ModelAlias> {
-    const unconfiguredIndex = alias.targets.findIndex(
-      (target) => !this.providers.isConfigured(target.provider),
-    );
-    if (unconfiguredIndex !== NOT_FOUND_INDEX) {
-      throw new UnconfiguredProviderError(unconfiguredIndex);
-    }
+    ensureTargetsConfigured(alias.targets, this.providers);
     return this.aliases.create(alias);
   }
 }

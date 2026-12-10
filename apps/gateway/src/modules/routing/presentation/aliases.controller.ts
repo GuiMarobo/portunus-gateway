@@ -1,9 +1,21 @@
-import { Body, Controller, Get, Param, Post } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Put,
+} from '@nestjs/common';
 import { openAiErrors } from '@portunus/common';
 import { ZodValidationPipe } from '../../../zod-validation.pipe';
 import { CreateAliasUseCase } from '../application/create-alias.use-case';
+import { DeleteAliasUseCase } from '../application/delete-alias.use-case';
 import { GetAliasUseCase } from '../application/get-alias.use-case';
 import { ListAliasesUseCase } from '../application/list-aliases.use-case';
+import { ReplaceAliasTargetsUseCase } from '../application/replace-alias-targets.use-case';
 import { AliasNameTakenError } from '../domain/alias-name-taken.error';
 import { AliasNotFoundError } from '../domain/alias-not-found.error';
 import { UnconfiguredProviderError } from '../domain/unconfigured-provider.error';
@@ -15,6 +27,10 @@ import {
   toAliasResponse,
 } from './alias.response';
 import { type CreateAliasRequest, createAliasRequestSchema } from './create-alias.request';
+import {
+  type ReplaceAliasTargetsRequest,
+  replaceAliasTargetsRequestSchema,
+} from './replace-alias-targets.request';
 
 const ALIAS_NAME_TAKEN_MESSAGE = 'A model alias with this name already exists.';
 const UNKNOWN_PROVIDER_MESSAGE = 'No provider exists with this slug.';
@@ -53,6 +69,8 @@ export class AliasesController {
     private readonly createAlias: CreateAliasUseCase,
     private readonly listAliases: ListAliasesUseCase,
     private readonly getAlias: GetAliasUseCase,
+    private readonly replaceAliasTargets: ReplaceAliasTargetsUseCase,
+    private readonly deleteAlias: DeleteAliasUseCase,
   ) {}
 
   @Post()
@@ -75,6 +93,29 @@ export class AliasesController {
   async get(@Param('name') name: string): Promise<AliasResponse> {
     try {
       return toAliasResponse(await this.getAlias.execute(name));
+    } catch (error) {
+      throw toHttpError(error);
+    }
+  }
+
+  @Put(':name/targets')
+  async replaceTargets(
+    @Param('name') name: string,
+    @Body(new ZodValidationPipe(replaceAliasTargetsRequestSchema))
+    request: ReplaceAliasTargetsRequest,
+  ): Promise<AliasResponse> {
+    try {
+      return toAliasResponse(await this.replaceAliasTargets.execute(name, request.targets));
+    } catch (error) {
+      throw toHttpError(error);
+    }
+  }
+
+  @Delete(':name')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async delete(@Param('name') name: string): Promise<void> {
+    try {
+      await this.deleteAlias.execute(name);
     } catch (error) {
       throw toHttpError(error);
     }

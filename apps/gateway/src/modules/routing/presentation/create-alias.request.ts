@@ -12,9 +12,11 @@ const aliasTargetSchema = z.object({
   model: z.string().trim().min(1).max(MAX_MODEL_LENGTH),
 });
 
+export const aliasTargetsSchema = z.array(aliasTargetSchema).min(MIN_TARGETS).max(MAX_TARGETS);
+
 export const createAliasRequestSchema = z.object({
   name: z.string().regex(ALIAS_NAME_FORMAT, ALIAS_NAME_FORMAT_MESSAGE),
-  targets: z.array(aliasTargetSchema).min(MIN_TARGETS).max(MAX_TARGETS),
+  targets: aliasTargetsSchema,
 });
 
 export type CreateAliasRequest = z.infer<typeof createAliasRequestSchema>;

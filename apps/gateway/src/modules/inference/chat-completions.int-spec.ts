@@ -223,6 +223,41 @@ describe('POST /v1/chat/completions', () => {
     },
   );
 
+  it('serves the next call with the new target model right after the alias targets are replaced', async () => {
+    const alias = `alias-${randomUUID()}`;
+    await createMockAlias(alias, 'mock-small');
+
+    const replaced = await fetch(`${baseUrl}/admin/aliases/${alias}/targets`, {
+      method: 'PUT',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ targets: [{ provider: 'mock', model: 'mock-large' }] }),
+    });
+    const completion = await sdk().chat.completions.create({ ...MINIMAL_REQUEST, model: alias });
+
+    expect(replaced.status).toBe(200);
+    expect(completion.model).toBe('mock-large');
+  });
+
+  it('answers the next call with model_not_found right after the alias is deleted', async () => {
+    const alias = `alias-${randomUUID()}`;
+    await createMockAlias(alias, 'mock-small');
+
+    const deleted = await fetch(`${baseUrl}/admin/aliases/${alias}`, {
+      method: 'DELETE',
+      headers: { authorization: ADMIN_HEADERS.authorization },
+    });
+    const error = await sdk()
+      .chat.completions.create({ ...MINIMAL_REQUEST, model: alias })
+      .then(
+        () => undefined,
+        (rejection: unknown) => rejection,
+      );
+
+    expect(deleted.status).toBe(204);
+    expect(error).toBeInstanceOf(OpenAI.NotFoundError);
+    expect(error).toMatchObject({ status: 404, code: 'model_not_found', param: 'model' });
+  });
+
   it('answers a model that is not an alias with an OpenAI NotFoundError, without calling the provider', async () => {
     const providerChat = vi.spyOn(mockProvider(), 'chat');
 

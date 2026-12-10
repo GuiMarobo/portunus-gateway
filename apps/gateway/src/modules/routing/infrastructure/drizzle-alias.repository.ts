@@ -10,6 +10,7 @@ import {
   modelAliases,
   providers,
   type SQL,
+  sql,
 } from '@portunus/database';
 import { DatabaseConnection } from '../../../database-connection';
 import type { AliasCatalog } from '../domain/alias-catalog';
@@ -75,6 +76,31 @@ export class DrizzleAliasRepository implements AliasRepository, AliasCatalog {
     return (await this.findByName(aliasName))?.targets;
   }
 
+  replaceTargets(name: string, targets: readonly AliasTarget[]): Promise<ModelAlias | undefined> {
+    return this.connection.db.transaction(async (transaction) => {
+      const [touched] = await transaction
+        .update(modelAliases)
+        .set({ updatedAt: sql`now()` })
+        .where(eq(modelAliases.name, name))
+        .returning(ALIAS_COLUMNS);
+      if (!touched) {
+        return undefined;
+      }
+      const resolvedTargets = await this.resolveTargets(transaction, targets);
+      await transaction.delete(aliasTargets).where(eq(aliasTargets.aliasId, touched.id));
+      await this.insertTargets(transaction, touched.id, resolvedTargets);
+      return { ...touched, targets };
+    });
+  }
+
+  async deleteByName(name: string): Promise<boolean> {
+    const deleted = await this.connection.db
+      .delete(modelAliases)
+      .where(eq(modelAliases.name, name))
+      .returning({ id: modelAliases.id });
+    return deleted.length > 0;
+  }
+
   private async insert(transaction: Transaction, alias: NewModelAlias): Promise<ModelAlias> {
     const resolvedTargets = await this.resolveTargets(transaction, alias.targets);
     const [created] = await transaction
@@ -84,12 +110,18 @@ export class DrizzleAliasRepository implements AliasRepository, AliasCatalog {
     if (!created) {
       throw new Error('model alias insert returned no row');
     }
+    await this.insertTargets(transaction, created.id, resolvedTargets);
+    return { ...created, targets: alias.targets };
+  }
+
+  private async insertTargets(
+    transaction: Transaction,
+    aliasId: string,
+    resolvedTargets: readonly ResolvedTarget[],
+  ): Promise<void> {
     await transaction
       .insert(aliasTargets)
-      .values(
-        resolvedTargets.map((target, position) => ({ aliasId: created.id, position, ...target })),
-      );
-    return { ...created, targets: alias.targets };
+      .values(resolvedTargets.map((target, position) => ({ aliasId, position, ...target })));
   }
 
   private async resolveTargets(
