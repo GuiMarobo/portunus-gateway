@@ -12,6 +12,8 @@ const EPHEMERAL_PORT = 0;
 const NOW = new Date('2026-12-10T12:00:00.000Z');
 const NEXT_WEEK = '2026-12-17T12:00:00.000Z';
 const NEXT_MONTH = '2027-01-10T12:00:00.000Z';
+const LARGEST_STORABLE_PRICE = '9223372036854.775807';
+const ONE_MICRO_USD_ABOVE_LARGEST_STORABLE_PRICE = '9223372036854.775808';
 const ONE_MS_BEFORE_NOW = '2026-12-10T11:59:59.999Z';
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const ISO_8601_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -99,9 +101,24 @@ describe('/admin/prices', () => {
     });
   });
 
+  it('registers the largest price a bigint stores, reading it back exactly', async () => {
+    const response = await registerPrice({
+      ...validPrice(uniqueModel()),
+      output_usd_per_1m: LARGEST_STORABLE_PRICE,
+    });
+
+    expect(response.status).toBe(201);
+    expect(await response.json()).toMatchObject({ output_usd_per_1m: LARGEST_STORABLE_PRICE });
+  });
+
   it.each([
     ['a price is a JSON number', { input_usd_per_1m: 0.15 }, 'input_usd_per_1m'],
     ['a price is in scientific notation', { output_usd_per_1m: '1e-3' }, 'output_usd_per_1m'],
+    [
+      'a price is one micro-dollar above what a bigint stores',
+      { input_usd_per_1m: ONE_MICRO_USD_ABOVE_LARGEST_STORABLE_PRICE },
+      'input_usd_per_1m',
+    ],
     ['valid_from is one millisecond before now', { valid_from: ONE_MS_BEFORE_NOW }, 'valid_from'],
     ['the provider is not in the catalog', { provider: 'acme' }, 'provider'],
   ])('answers 400 pointing at the field when %s', async (_case, override, param) => {
