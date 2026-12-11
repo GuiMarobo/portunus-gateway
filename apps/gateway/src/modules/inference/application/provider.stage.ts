@@ -1,6 +1,8 @@
+import type { LlmProvider, ProviderCallContext } from '../../providers/domain/llm-provider';
 import type { ProviderRegistry } from '../../providers/domain/provider-registry';
+import type { AliasTarget } from '../../routing/domain/model-alias';
 import type { InferenceAnswer } from '../domain/inference-answer';
-import type { InferenceContext } from '../domain/inference-context';
+import type { InferenceContext, InferenceRequest } from '../domain/inference-context';
 import type { InferenceStage } from '../domain/inference-stage';
 import { PipelineAssemblyError } from './pipeline-assembly.error';
 
@@ -14,14 +16,32 @@ export class ProviderStage implements InferenceStage {
     if (target === undefined) {
       throw new PipelineAssemblyError('the provider stage ran before the router chose a target');
     }
-    const completion = await this.providers.get(target.provider).chat(
-      { ...context.request, model: target.model },
-      {
-        tenantId: context.tenant.tenantId,
-        requestId: context.requestId,
-        signal: context.signal,
-      },
-    );
-    return { target, completion };
+    return callProvider(this.providers.get(target.provider), context.request, target, {
+      tenantId: context.tenant.tenantId,
+      requestId: context.requestId,
+      signal: context.signal,
+    });
+  }
+}
+
+async function callProvider(
+  provider: LlmProvider,
+  request: InferenceRequest,
+  target: AliasTarget,
+  callContext: ProviderCallContext,
+): Promise<InferenceAnswer> {
+  switch (request.operation) {
+    case 'chat':
+      return {
+        operation: 'chat',
+        target,
+        completion: await provider.chat({ ...request, model: target.model }, callContext),
+      };
+    case 'embeddings':
+      return {
+        operation: 'embeddings',
+        target,
+        embeddings: await provider.embed({ ...request, model: target.model }, callContext),
+      };
   }
 }

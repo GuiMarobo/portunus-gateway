@@ -488,6 +488,7 @@ describe('POST /v1/chat/completions', () => {
       expect.objectContaining({
         request_id: requestId,
         tenant_id: tenantId,
+        operation: 'chat',
         alias: 'rapido',
         provider: 'mock',
         model: 'mock-small',

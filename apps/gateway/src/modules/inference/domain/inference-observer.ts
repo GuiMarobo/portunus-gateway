@@ -1,9 +1,11 @@
 import type { Money } from '../../pricing/domain/money';
 import type { ProviderFailureKind } from '../../providers/domain/provider.error';
+import type { InferenceOperation } from './inference-context';
 
 export const INFERENCE_OBSERVER = Symbol('InferenceObserver');
 
 export interface CompletedInference {
+  readonly operation: InferenceOperation;
   readonly alias: string;
   readonly provider: string;
   readonly model: string;

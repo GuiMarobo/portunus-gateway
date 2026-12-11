@@ -12,13 +12,16 @@ import { ALIAS_CATALOG, type AliasCatalog } from '../routing/domain/alias-catalo
 import { RoutingModule } from '../routing/routing.module';
 import { CompleteChatUseCase } from './application/complete-chat.use-case';
 import { CostStage } from './application/cost.stage';
+import { CreateEmbeddingsUseCase } from './application/create-embeddings.use-case';
 import { InferencePipeline } from './application/inference-pipeline';
+import { InferenceRunner } from './application/inference-runner';
 import { ProviderStage } from './application/provider.stage';
 import { RouterStage } from './application/router.stage';
 import { INFERENCE_OBSERVER, type InferenceObserver } from './domain/inference-observer';
 import type { InferenceStage } from './domain/inference-stage';
 import { LoggedInferenceObserver } from './infrastructure/logged-inference-observer';
 import { ChatCompletionsController } from './presentation/chat-completions.controller';
+import { EmbeddingsController } from './presentation/embeddings.controller';
 
 const INFERENCE_STAGES = Symbol('InferenceStages');
 
@@ -28,7 +31,7 @@ export class InferenceModule {
     return {
       module: InferenceModule,
       imports: [ProvidersModule, RoutingModule, PriceCatalogModule],
-      controllers: [ChatCompletionsController],
+      controllers: [ChatCompletionsController, EmbeddingsController],
       providers: [
         { provide: CLOCK, useValue: clock },
         { provide: MONOTONIC_CLOCK, useClass: PerformanceMonotonicClock },
@@ -54,15 +57,25 @@ export class InferenceModule {
           inject: [INFERENCE_STAGES],
         },
         {
-          provide: CompleteChatUseCase,
+          provide: InferenceRunner,
           useFactory: (
             pipeline: InferencePipeline,
             clock: Clock,
             monotonicClock: MonotonicClock,
-            random: RandomSource,
             observer: InferenceObserver,
-          ) => new CompleteChatUseCase(pipeline, clock, monotonicClock, random, observer),
-          inject: [InferencePipeline, CLOCK, MONOTONIC_CLOCK, RANDOM_SOURCE, INFERENCE_OBSERVER],
+          ) => new InferenceRunner(pipeline, clock, monotonicClock, observer),
+          inject: [InferencePipeline, CLOCK, MONOTONIC_CLOCK, INFERENCE_OBSERVER],
+        },
+        {
+          provide: CompleteChatUseCase,
+          useFactory: (runner: InferenceRunner, clock: Clock, random: RandomSource) =>
+            new CompleteChatUseCase(runner, clock, random),
+          inject: [InferenceRunner, CLOCK, RANDOM_SOURCE],
+        },
+        {
+          provide: CreateEmbeddingsUseCase,
+          useFactory: (runner: InferenceRunner) => new CreateEmbeddingsUseCase(runner),
+          inject: [InferenceRunner],
         },
       ],
       exports: [CompleteChatUseCase],

@@ -18,13 +18,14 @@ const CONTEXT: InferenceContext = {
     keyPrefix: 'ptn_01234567',
   },
   requestId: 'req-1',
-  request: { model: 'rapido', messages: [{ role: 'user', content: 'Hi' }] },
+  request: { operation: 'chat', model: 'rapido', messages: [{ role: 'user', content: 'Hi' }] },
   signal: new AbortController().signal,
   acceptedAt: ACCEPTED_AT,
   target: { provider: 'mock', model: 'mock-small' },
 };
 
 const ANSWER: InferenceAnswer = {
+  operation: 'chat',
   target: { provider: 'mock', model: 'mock-small' },
   completion: {
     content: 'Hello from the provider',
@@ -99,8 +100,7 @@ describe('CostStage', () => {
     const answer = await stage.handle(CONTEXT, answering);
 
     expect(answer.cost?.microUsd).toBe(22n);
-    expect(answer.target).toBe(ANSWER.target);
-    expect(answer.completion).toBe(ANSWER.completion);
+    expect(answer).toMatchObject({ target: ANSWER.target, completion: ANSWER.completion });
   });
 
   it.each<[string, readonly ModelPrice[]]>([

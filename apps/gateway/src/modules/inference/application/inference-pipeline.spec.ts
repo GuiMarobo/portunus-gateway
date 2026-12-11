@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ProviderTimeoutError } from '../../providers/domain/provider-timeout.error';
-import type { InferenceAnswer } from '../domain/inference-answer';
+import { Money } from '../../pricing/domain/money';
+import type { ChatAnswer, InferenceAnswer } from '../domain/inference-answer';
 import type { InferenceContext } from '../domain/inference-context';
 import type { InferenceStage, NextStage } from '../domain/inference-stage';
 import { InferencePipeline } from './inference-pipeline';
@@ -13,12 +14,13 @@ const CONTEXT: InferenceContext = {
     keyPrefix: 'ptn_01234567',
   },
   requestId: 'req-1',
-  request: { model: 'gpt-4o', messages: [{ role: 'user', content: 'Hi' }] },
+  request: { operation: 'chat', model: 'gpt-4o', messages: [{ role: 'user', content: 'Hi' }] },
   signal: new AbortController().signal,
   acceptedAt: new Date('2026-12-02T10:00:00.000Z'),
 };
 
-const PROVIDER_ANSWER: InferenceAnswer = {
+const PROVIDER_ANSWER: ChatAnswer = {
+  operation: 'chat',
   target: { provider: 'mock', model: 'gpt-4o' },
   completion: {
     content: 'Hello from the provider',
@@ -87,17 +89,14 @@ describe('InferencePipeline', () => {
     const pipeline = new InferencePipeline([
       stage('cost', async (context, next) => {
         const answer = await next(context);
-        return {
-          ...answer,
-          completion: { ...answer.completion, content: `${answer.completion.content} (priced)` },
-        };
+        return { ...answer, cost: Money.ofMicroUsd(22n) };
       }),
       answering('provider', PROVIDER_ANSWER),
     ]);
 
     const answer = await pipeline.run(CONTEXT);
 
-    expect(answer.completion.content).toBe('Hello from the provider (priced)');
+    expect(answer).toEqual({ ...PROVIDER_ANSWER, cost: Money.ofMicroUsd(22n) });
   });
 
   it('hands the next stage the new context a stage passes to next, leaving the received one intact', async () => {

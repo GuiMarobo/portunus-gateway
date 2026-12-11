@@ -1,5 +1,9 @@
 import { z } from 'zod';
-import { FINISH_REASONS, type ProviderCompletion } from '../domain/llm-provider';
+import {
+  FINISH_REASONS,
+  type ProviderCompletion,
+  type ProviderEmbeddings,
+} from '../domain/llm-provider';
 import { ProviderNetworkError } from '../domain/provider-network.error';
 import { ProviderInvalidResponseError } from '../domain/provider-invalid-response.error';
 import { ProviderStatusError } from '../domain/provider-status.error';
@@ -37,22 +41,40 @@ const chatCompletionSchema = z.object({
   usage: z.object({ prompt_tokens: tokenCount, completion_tokens: tokenCount }),
 });
 
+const embeddingListSchema = z.object({
+  model: z.string(),
+  data: z.array(
+    z.object({
+      index: z.number().int().nonnegative(),
+      embedding: z.union([z.array(z.number()), z.string()]),
+    }),
+  ),
+  usage: z.object({ prompt_tokens: tokenCount }),
+});
+
 export function completionFromOutcome(outcome: ProviderCallOutcome): ProviderCompletion {
+  return completionFromResponse(successfulResponseOf(outcome));
+}
+
+export function embeddingsFromOutcome(
+  outcome: ProviderCallOutcome,
+  inputCount: number,
+): ProviderEmbeddings {
+  return embeddingsFromResponse(successfulResponseOf(outcome), inputCount);
+}
+
+function successfulResponseOf(outcome: ProviderCallOutcome): ProviderResponse {
   switch (outcome.kind) {
     case 'timeout':
       throw new ProviderTimeoutError();
     case 'network-failure':
       throw new ProviderNetworkError();
     case 'response':
-      return classifyResponse(outcome);
+      if (outcome.status >= FIRST_ERROR_STATUS) {
+        throw new ProviderStatusError(outcome.status, errorCodeOf(outcome.body));
+      }
+      return outcome;
   }
-}
-
-function classifyResponse(outcome: ProviderResponse): ProviderCompletion {
-  if (outcome.status >= FIRST_ERROR_STATUS) {
-    throw new ProviderStatusError(outcome.status, errorCodeOf(outcome.body));
-  }
-  return completionFromResponse(outcome);
 }
 
 function errorCodeOf(body: string): string | undefined {
@@ -85,4 +107,30 @@ function completionFromResponse(response: ProviderResponse): ProviderCompletion 
     },
     providerRequestId: response.providerRequestId,
   };
+}
+
+function embeddingsFromResponse(
+  response: ProviderResponse,
+  inputCount: number,
+): ProviderEmbeddings {
+  const parsed = embeddingListSchema.safeParse(parseJson(response.body));
+  if (!parsed.success || !hasOneEntryPerInputInOrder(parsed.data.data, inputCount)) {
+    throw new ProviderInvalidResponseError();
+  }
+  const list = parsed.data;
+  return {
+    model: list.model,
+    vectors: list.data.map((entry) => entry.embedding),
+    usage: { promptTokens: list.usage.prompt_tokens },
+    providerRequestId: response.providerRequestId,
+  };
+}
+
+function hasOneEntryPerInputInOrder(
+  entries: readonly { readonly index: number }[],
+  inputCount: number,
+): boolean {
+  return (
+    entries.length === inputCount && entries.every((entry, position) => entry.index === position)
+  );
 }

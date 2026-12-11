@@ -1,13 +1,22 @@
 import type { ChatRequest } from '../../inference/domain/chat-request';
-import type { LlmProvider, ProviderCallContext, ProviderCompletion } from '../domain/llm-provider';
+import type { EmbeddingsRequest } from '../../inference/domain/embeddings-request';
+import type {
+  LlmProvider,
+  ProviderCallContext,
+  ProviderCompletion,
+  ProviderEmbeddings,
+} from '../domain/llm-provider';
 import { toOpenAiChatRequest } from './openai-chat-request';
+import { toOpenAiEmbeddingsRequest } from './openai-embeddings-request';
 import {
   completionFromOutcome,
+  embeddingsFromOutcome,
   FIRST_ERROR_STATUS,
   type ProviderCallOutcome,
 } from './provider-call-outcome';
 
 const CHAT_COMPLETIONS_PATH = '/chat/completions';
+const EMBEDDINGS_PATH = '/embeddings';
 const REQUEST_ID_HEADER = 'x-request-id';
 const JSON_MEDIA_TYPE = 'application/json';
 const MAX_ERROR_BODY_BYTES = 64 * 1024;
@@ -20,22 +29,37 @@ export interface OpenAiAdapterOptions {
 
 export class OpenAiAdapter implements LlmProvider {
   private readonly chatCompletionsUrl: string;
+  private readonly embeddingsUrl: string;
 
   constructor(private readonly options: OpenAiAdapterOptions) {
     this.chatCompletionsUrl = options.baseUrl + CHAT_COMPLETIONS_PATH;
+    this.embeddingsUrl = options.baseUrl + EMBEDDINGS_PATH;
   }
 
   async chat(request: ChatRequest, context: ProviderCallContext): Promise<ProviderCompletion> {
-    return completionFromOutcome(await this.call(request, context));
+    return completionFromOutcome(
+      await this.call(this.chatCompletionsUrl, toOpenAiChatRequest(request), context),
+    );
+  }
+
+  async embed(
+    request: EmbeddingsRequest,
+    context: ProviderCallContext,
+  ): Promise<ProviderEmbeddings> {
+    return embeddingsFromOutcome(
+      await this.call(this.embeddingsUrl, toOpenAiEmbeddingsRequest(request), context),
+      request.input.length,
+    );
   }
 
   private async call(
-    request: ChatRequest,
+    url: string,
+    body: object,
     context: ProviderCallContext,
   ): Promise<ProviderCallOutcome> {
     const timeout = AbortSignal.timeout(this.options.timeoutMs);
     try {
-      const response = await fetch(this.chatCompletionsUrl, {
+      const response = await fetch(url, {
         method: 'POST',
         headers: {
           authorization: `Bearer ${this.options.apiKey}`,
@@ -43,7 +67,7 @@ export class OpenAiAdapter implements LlmProvider {
           accept: JSON_MEDIA_TYPE,
           [REQUEST_ID_HEADER]: context.requestId,
         },
-        body: JSON.stringify(toOpenAiChatRequest(request)),
+        body: JSON.stringify(body),
         redirect: 'manual',
         signal: AbortSignal.any([context.signal, timeout]),
       });

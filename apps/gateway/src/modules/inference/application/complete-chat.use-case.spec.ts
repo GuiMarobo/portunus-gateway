@@ -3,6 +3,7 @@ import type {
   LlmProvider,
   ProviderCallContext,
   ProviderCompletion,
+  ProviderEmbeddings,
 } from '../../providers/domain/llm-provider';
 import { ProviderInvalidResponseError } from '../../providers/domain/provider-invalid-response.error';
 import { ProviderNetworkError } from '../../providers/domain/provider-network.error';
@@ -27,6 +28,7 @@ import type { PriceCatalog } from '../../pricing/domain/price-catalog';
 import { CompleteChatUseCase } from './complete-chat.use-case';
 import { CostStage } from './cost.stage';
 import { InferencePipeline } from './inference-pipeline';
+import { InferenceRunner } from './inference-runner';
 import { ProviderStage } from './provider.stage';
 import { RouterStage } from './router.stage';
 
@@ -41,7 +43,7 @@ const REQUEST: ChatRequest = {
   temperature: 0.2,
 };
 
-const INPUT: InferenceInput = {
+const INPUT: InferenceInput<ChatRequest> = {
   tenant: {
     tenantId: '0199a000-0000-7000-8000-000000000002',
     apiKeyId: '0199a000-0000-7000-8000-000000000001',
@@ -73,6 +75,10 @@ class FakeProvider implements LlmProvider {
   chat(request: ChatRequest, context: ProviderCallContext): Promise<ProviderCompletion> {
     this.received.push({ request, context });
     return this.outcome();
+  }
+
+  embed(): Promise<ProviderEmbeddings> {
+    return Promise.reject(new Error('a chat request reached the embeddings method'));
   }
 }
 
@@ -179,17 +185,21 @@ function completeChat(
   stagesBeforeRouter: readonly InferenceStage[] = [],
   prices: PriceCatalog = NO_PRICES,
 ): CompleteChatUseCase {
+  const clock = new FixedClock(NOW);
   return new CompleteChatUseCase(
-    new InferencePipeline([
-      ...stagesBeforeRouter,
-      new RouterStage(aliasCatalog),
-      new CostStage(prices, observer),
-      new ProviderStage(registryWithFirstTargetProvider(provider)),
-    ]),
-    new FixedClock(NOW),
-    new SteppingMonotonicClock(),
+    new InferenceRunner(
+      new InferencePipeline([
+        ...stagesBeforeRouter,
+        new RouterStage(aliasCatalog),
+        new CostStage(prices, observer),
+        new ProviderStage(registryWithFirstTargetProvider(provider)),
+      ]),
+      clock,
+      new SteppingMonotonicClock(),
+      observer,
+    ),
+    clock,
     fixedRandom,
-    observer,
   );
 }
 
@@ -218,6 +228,7 @@ describe('CompleteChatUseCase', () => {
 
     expect(observer.completions).toEqual([
       {
+        operation: 'chat',
         alias: 'inteligente',
         provider: 'openai',
         model: 'gpt-4o',
@@ -302,7 +313,13 @@ describe('CompleteChatUseCase', () => {
 
     await completeChat(provider, new RecordingObserver(), [contextRecorder(seen)]).execute(INPUT);
 
-    expect(seen).toEqual([{ ...INPUT, acceptedAt: new Date('2026-12-02T10:00:00.999Z') }]);
+    expect(seen).toEqual([
+      {
+        ...INPUT,
+        request: { ...REQUEST, operation: 'chat' },
+        acceptedAt: new Date('2026-12-02T10:00:00.999Z'),
+      },
+    ]);
   });
 
   it("hands the first target's provider the request with the target's model, the tenant, the request id and the abort signal", async () => {
@@ -312,7 +329,7 @@ describe('CompleteChatUseCase', () => {
 
     expect(provider.received).toHaveLength(1);
     const [call] = provider.received;
-    expect(call?.request).toEqual({ ...REQUEST, model: 'gpt-4o' });
+    expect(call?.request).toEqual({ ...REQUEST, operation: 'chat', model: 'gpt-4o' });
     expect(call?.context.tenantId).toBe('0199a000-0000-7000-8000-000000000002');
     expect(call?.context.requestId).toBe('0199a000-0000-7000-8000-0000000000aa');
     expect(call?.context.signal).toBe(INPUT.signal);

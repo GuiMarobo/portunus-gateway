@@ -1,4 +1,5 @@
 import type { ChatRequest } from '../../inference/domain/chat-request';
+import type { EmbeddingsRequest } from '../../inference/domain/embeddings-request';
 
 export const FINISH_REASONS = ['stop', 'length'] as const;
 
@@ -17,6 +18,15 @@ export interface ProviderCompletion {
   readonly providerRequestId: string | undefined;
 }
 
+export type EmbeddingVector = readonly number[] | string;
+
+export interface ProviderEmbeddings {
+  readonly model: string;
+  readonly vectors: readonly EmbeddingVector[];
+  readonly usage: { readonly promptTokens: number };
+  readonly providerRequestId: string | undefined;
+}
+
 export interface ProviderCallContext {
   readonly tenantId: string;
   readonly requestId: string;
@@ -25,4 +35,5 @@ export interface ProviderCallContext {
 
 export interface LlmProvider {
   chat(request: ChatRequest, context: ProviderCallContext): Promise<ProviderCompletion>;
+  embed(request: EmbeddingsRequest, context: ProviderCallContext): Promise<ProviderEmbeddings>;
 }

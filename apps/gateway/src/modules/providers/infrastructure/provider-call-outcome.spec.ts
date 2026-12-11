@@ -3,7 +3,11 @@ import { ProviderNetworkError } from '../domain/provider-network.error';
 import { ProviderInvalidResponseError } from '../domain/provider-invalid-response.error';
 import { ProviderStatusError } from '../domain/provider-status.error';
 import { ProviderTimeoutError } from '../domain/provider-timeout.error';
-import { completionFromOutcome, type ProviderCallOutcome } from './provider-call-outcome';
+import {
+  completionFromOutcome,
+  embeddingsFromOutcome,
+  type ProviderCallOutcome,
+} from './provider-call-outcome';
 
 const OK = 200;
 
@@ -103,5 +107,90 @@ describe('completionFromOutcome', () => {
     ['a connection that failed', { kind: 'network-failure' }, ProviderNetworkError],
   ] as const)('classifies %s', (_case, outcome, expectedError) => {
     expect(thrownBy(outcome)).toBeInstanceOf(expectedError);
+  });
+});
+
+function embeddingListBody(
+  data: readonly object[],
+  overrides: Record<string, unknown> = {},
+): string {
+  return JSON.stringify({
+    object: 'list',
+    data,
+    model: 'text-embedding-3-small',
+    usage: { prompt_tokens: 6, total_tokens: 6 },
+    ...overrides,
+  });
+}
+
+function embeddingEntry(index: number, embedding: readonly number[] | string): object {
+  return { object: 'embedding', index, embedding };
+}
+
+const TWO_INPUTS = 2;
+
+function embeddingsThrownBy(body: string): unknown {
+  try {
+    embeddingsFromOutcome(
+      { kind: 'response', status: OK, body, providerRequestId: undefined },
+      TWO_INPUTS,
+    );
+  } catch (error) {
+    return error;
+  }
+  throw new Error('expected the embeddings response to be classified as an error');
+}
+
+describe('embeddingsFromOutcome', () => {
+  it.each<[string, readonly (readonly number[] | string)[]]>([
+    [
+      'float vectors',
+      [
+        [0.25, -0.5],
+        [1, 0],
+      ],
+    ],
+    ['base64 vectors, left undecoded', ['AACAPgAAAL8=', 'AACAPwAAAAA=']],
+  ])('translates one entry per input with %s as they came', (_case, vectors) => {
+    const embeddings = embeddingsFromOutcome(
+      {
+        kind: 'response',
+        status: OK,
+        body: embeddingListBody(vectors.map((vector, index) => embeddingEntry(index, vector))),
+        providerRequestId: 'req_0123456789abcdef0123456789abcdef',
+      },
+      TWO_INPUTS,
+    );
+
+    expect(embeddings).toEqual({
+      model: 'text-embedding-3-small',
+      vectors,
+      usage: { promptTokens: 6 },
+      providerRequestId: 'req_0123456789abcdef0123456789abcdef',
+    });
+  });
+
+  it.each([
+    ['fewer entries than inputs', embeddingListBody([embeddingEntry(0, [0.25])])],
+    [
+      'more entries than inputs',
+      embeddingListBody([
+        embeddingEntry(0, [0.25]),
+        embeddingEntry(1, [0.5]),
+        embeddingEntry(2, [1]),
+      ]),
+    ],
+    [
+      'indices out of order',
+      embeddingListBody([embeddingEntry(1, [0.5]), embeddingEntry(0, [0.25])]),
+    ],
+    [
+      'no usage',
+      embeddingListBody([embeddingEntry(0, [0.25]), embeddingEntry(1, [0.5])], {
+        usage: undefined,
+      }),
+    ],
+  ])('classifies a successful status with %s as an invalid response', (_case, body) => {
+    expect(embeddingsThrownBy(body)).toBeInstanceOf(ProviderInvalidResponseError);
   });
 });

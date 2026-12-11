@@ -14,12 +14,13 @@ const CONTEXT: InferenceContext = {
     keyPrefix: 'ptn_01234567',
   },
   requestId: 'req-1',
-  request: { model: 'rapido', messages: [{ role: 'user', content: 'Hi' }] },
+  request: { operation: 'chat', model: 'rapido', messages: [{ role: 'user', content: 'Hi' }] },
   signal: new AbortController().signal,
   acceptedAt: new Date('2026-12-02T10:00:00.000Z'),
 };
 
 const ANSWER: InferenceAnswer = {
+  operation: 'chat',
   target: { provider: 'mock', model: 'mock-small' },
   completion: {
     content: 'Hello from the provider',

@@ -1,7 +1,7 @@
 import { calculateCost } from '../../pricing/domain/cost';
 import { findEffectivePrice } from '../../pricing/domain/effective-price';
 import type { PriceCatalog } from '../../pricing/domain/price-catalog';
-import type { InferenceAnswer } from '../domain/inference-answer';
+import { type InferenceAnswer, tokenUsageOf } from '../domain/inference-answer';
 import type { InferenceContext } from '../domain/inference-context';
 import type { InferenceObserver } from '../domain/inference-observer';
 import type { InferenceStage, NextStage } from '../domain/inference-stage';
@@ -25,7 +25,7 @@ export class CostStage implements InferenceStage {
       this.observer.priceMissing({ provider, model });
       return answer;
     }
-    const { promptTokens, completionTokens } = answer.completion.usage;
+    const { promptTokens, completionTokens } = tokenUsageOf(answer);
     const cost = calculateCost(
       { inputTokens: promptTokens, outputTokens: completionTokens },
       price,

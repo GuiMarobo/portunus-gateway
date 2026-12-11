@@ -25,6 +25,7 @@ export class LoggedInferenceObserver implements InferenceObserver {
   completed(inference: CompletedInference): void {
     this.logger.info(
       {
+        operation: inference.operation,
         alias: inference.alias,
         provider: inference.provider,
         model: inference.model,
