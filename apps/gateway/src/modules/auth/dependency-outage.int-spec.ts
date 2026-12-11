@@ -3,6 +3,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../app.factory';
 import { MemoryLogDestination } from '../../testing/memory-log-destination';
+import { TENANT_PROBE_PATH, TenantProbeModule } from '../../testing/tenant-probe.module';
 import { TEST_ADMIN_API_KEY } from '../../testing/test-environment';
 import {
   startTestInfrastructure,
@@ -52,17 +53,19 @@ async function issueKey(app: NestFastifyApplication): Promise<IssuedKey> {
   return { tenantId, key: issued.json<{ key: string }>().key };
 }
 
-function listModels(app: NestFastifyApplication, apiKey: string) {
+function probeTenantRoute(app: NestFastifyApplication, apiKey: string) {
   return app.inject({
     method: 'GET',
-    url: '/v1/models',
+    url: TENANT_PROBE_PATH,
     headers: { authorization: `Bearer ${apiKey}` },
   });
 }
 
 async function startApp(infrastructure: TestInfrastructure): Promise<Outage> {
   const logs = new MemoryLogDestination();
-  const app = await createApp(infrastructure.environment({ LOG_LEVEL: 'warn' }), logs);
+  const app = await createApp(infrastructure.environment({ LOG_LEVEL: 'warn' }), logs, {
+    additionalModules: [TenantProbeModule],
+  });
   return { app, logs };
 }
 
@@ -89,7 +92,7 @@ describe('with Redis down', () => {
     }
     const statuses: number[] = [];
     for (let request = 0; request < REQUESTS_DURING_OUTAGE; request += 1) {
-      statuses.push((await listModels(outage.app, issued.key)).statusCode);
+      statuses.push((await probeTenantRoute(outage.app, issued.key)).statusCode);
     }
 
     expect(statuses).toEqual([200, 200, 200, 200, 200]);
@@ -131,7 +134,7 @@ describe('with Postgres down', () => {
     outage = await startApp(infrastructure);
     cachedKey = await issueKey(outage.app);
     uncachedKey = await issueKey(outage.app);
-    await listModels(outage.app, cachedKey.key);
+    await probeTenantRoute(outage.app, cachedKey.key);
     await infrastructure.database.stop();
   });
 
@@ -150,13 +153,13 @@ describe('with Postgres down', () => {
   it('authenticates a key already in the cache', async () => {
     const { app, cached } = started();
 
-    expect((await listModels(app, cached.key)).statusCode).toBe(200);
+    expect((await probeTenantRoute(app, cached.key)).statusCode).toBe(200);
   });
 
   it('answers 503 server_error, not 401, for a key it cannot verify', async () => {
     const { app, uncached } = started();
 
-    const response = await listModels(app, uncached.key);
+    const response = await probeTenantRoute(app, uncached.key);
 
     expect(response.statusCode).toBe(503);
     expect(response.json()).toMatchObject({

@@ -10,10 +10,11 @@ import { ALIAS_CATALOG } from './domain/alias-catalog';
 import { ALIAS_REPOSITORY, type AliasRepository } from './domain/alias.repository';
 import { DrizzleAliasRepository } from './infrastructure/drizzle-alias.repository';
 import { AliasesController } from './presentation/aliases.controller';
+import { ModelsController } from './presentation/models.controller';
 
 @Module({
   imports: [ProvidersModule],
-  controllers: [AliasesController],
+  controllers: [AliasesController, ModelsController],
   providers: [
     { provide: ALIAS_REPOSITORY, useClass: DrizzleAliasRepository },
     { provide: ALIAS_CATALOG, useExisting: ALIAS_REPOSITORY },

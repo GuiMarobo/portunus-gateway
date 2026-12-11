@@ -12,7 +12,6 @@ import {
 } from './graceful-shutdown';
 import { HealthController } from './health.controller';
 import { LoggingModule } from './logging.module';
-import { ModelsController } from './models.controller';
 import { AdminModule } from './modules/admin/admin.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { InferenceModule } from './modules/inference/inference.module';
@@ -31,7 +30,7 @@ export interface AppOptions {
 }
 
 @Module({
-  controllers: [HealthController, ModelsController],
+  controllers: [HealthController],
 })
 export class AppModule {
   static register(
