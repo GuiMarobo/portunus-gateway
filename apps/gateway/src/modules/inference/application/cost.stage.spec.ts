@@ -64,8 +64,15 @@ class FakePriceCatalog implements PriceCatalog {
   }
 }
 
+class UnavailablePriceCatalog implements PriceCatalog {
+  historyOf(): Promise<readonly ModelPrice[]> {
+    return Promise.reject(new Error('price store unavailable'));
+  }
+}
+
 class RecordingObserver implements InferenceObserver {
   readonly unpricedModels: UnpricedModel[] = [];
+  readonly failedPriceLookups: UnpricedModel[] = [];
 
   completed(): void {
     throw new Error('the cost stage does not report completions');
@@ -77,6 +84,10 @@ class RecordingObserver implements InferenceObserver {
 
   priceMissing(model: UnpricedModel): void {
     this.unpricedModels.push(model);
+  }
+
+  priceLookupFailed(model: UnpricedModel): void {
+    this.failedPriceLookups.push(model);
   }
 }
 
@@ -119,6 +130,18 @@ describe('CostStage', () => {
       expect(observer.unpricedModels).toEqual([{ provider: 'mock', model: 'mock-small' }]);
     },
   );
+
+  it('answers unchanged and without cost when the price lookup fails, warning with the provider and model', async () => {
+    const observer = new RecordingObserver();
+    const stage = new CostStage(new UnavailablePriceCatalog(), observer);
+
+    const answer = await stage.handle(CONTEXT, answering);
+
+    expect(answer).toEqual(ANSWER);
+    expect(answer).not.toHaveProperty('cost');
+    expect(observer.failedPriceLookups).toEqual([{ provider: 'mock', model: 'mock-small' }]);
+    expect(observer.unpricedModels).toEqual([]);
+  });
 
   it('lets a provider error rise through without looking up a price or warning', async () => {
     const timeout = new ProviderTimeoutError();

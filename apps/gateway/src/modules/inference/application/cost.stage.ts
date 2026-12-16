@@ -1,5 +1,6 @@
 import { calculateCost } from '../../pricing/domain/cost';
 import { findEffectivePrice } from '../../pricing/domain/effective-price';
+import type { ModelPrice } from '../../pricing/domain/model-price';
 import type { PriceCatalog } from '../../pricing/domain/price-catalog';
 import { type InferenceAnswer, tokenUsageOf } from '../domain/inference-answer';
 import type { InferenceContext } from '../domain/inference-context';
@@ -17,10 +18,12 @@ export class CostStage implements InferenceStage {
   async handle(context: InferenceContext, next: NextStage): Promise<InferenceAnswer> {
     const answer = await next(context);
     const { provider, model } = answer.target;
-    const price = findEffectivePrice(
-      await this.prices.historyOf(provider, model),
-      context.acceptedAt,
-    );
+    const history = await this.historyOrUndefined(provider, model);
+    if (history === undefined) {
+      this.observer.priceLookupFailed({ provider, model });
+      return answer;
+    }
+    const price = findEffectivePrice(history, context.acceptedAt);
     if (price === undefined) {
       this.observer.priceMissing({ provider, model });
       return answer;
@@ -31,5 +34,16 @@ export class CostStage implements InferenceStage {
       price,
     );
     return { ...answer, cost };
+  }
+
+  private async historyOrUndefined(
+    provider: string,
+    model: string,
+  ): Promise<readonly ModelPrice[] | undefined> {
+    try {
+      return await this.prices.historyOf(provider, model);
+    } catch {
+      return undefined;
+    }
   }
 }

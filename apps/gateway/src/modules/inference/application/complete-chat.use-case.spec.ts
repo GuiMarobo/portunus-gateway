@@ -112,6 +112,10 @@ class RecordingObserver implements InferenceObserver {
   priceMissing(): void {
     return;
   }
+
+  priceLookupFailed(): void {
+    return;
+  }
 }
 
 const NO_PRICES: PriceCatalog = { historyOf: () => Promise.resolve([]) };

@@ -33,4 +33,5 @@ export interface InferenceObserver {
   completed(inference: CompletedInference): void;
   providerFailed(failure: FailedProviderCall): void;
   priceMissing(model: UnpricedModel): void;
+  priceLookupFailed(model: UnpricedModel): void;
 }

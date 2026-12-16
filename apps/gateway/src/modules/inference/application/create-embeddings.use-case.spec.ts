@@ -94,6 +94,10 @@ class RecordingObserver implements InferenceObserver {
   priceMissing(): void {
     return;
   }
+
+  priceLookupFailed(): void {
+    return;
+  }
 }
 
 function dollars(amount: string): Money {

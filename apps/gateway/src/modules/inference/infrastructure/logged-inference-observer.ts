@@ -11,6 +11,7 @@ import type { Money } from '../../pricing/domain/money';
 const INFERENCE_COMPLETED_MESSAGE = 'inference completed';
 const PROVIDER_CALL_FAILED_MESSAGE = 'provider call failed';
 const PRICE_MISSING_MESSAGE = 'model price missing';
+const PRICE_LOOKUP_FAILED_MESSAGE = 'model price lookup failed';
 
 function toLoggedMicroUsd(cost: Money | undefined): number | null {
   return cost === undefined ? null : Number(cost.microUsd);
@@ -42,6 +43,10 @@ export class LoggedInferenceObserver implements InferenceObserver {
 
   priceMissing(model: UnpricedModel): void {
     this.logger.warn({ provider: model.provider, model: model.model }, PRICE_MISSING_MESSAGE);
+  }
+
+  priceLookupFailed(model: UnpricedModel): void {
+    this.logger.warn({ provider: model.provider, model: model.model }, PRICE_LOOKUP_FAILED_MESSAGE);
   }
 
   providerFailed(failure: FailedProviderCall): void {
