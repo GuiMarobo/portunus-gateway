@@ -6,9 +6,10 @@ const ALIAS_NAME_FORMAT_MESSAGE =
 const MIN_TARGETS = 1;
 const MAX_TARGETS = 5;
 const MAX_MODEL_LENGTH = 200;
+const MAX_PROVIDER_LENGTH = 200;
 
 const aliasTargetSchema = z.object({
-  provider: z.string(),
+  provider: z.string().max(MAX_PROVIDER_LENGTH),
   model: z.string().trim().min(1).max(MAX_MODEL_LENGTH),
 });
 
