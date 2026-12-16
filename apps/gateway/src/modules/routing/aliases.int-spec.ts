@@ -321,6 +321,22 @@ describe('/admin/aliases', () => {
     },
   );
 
+  it('validates the replacement body before looking the alias up, answering 400 for an unusable provider on a missing alias', async () => {
+    const response = await replaceTargets(uniqueName(), {
+      targets: [{ provider: 'openai', model: 'gpt-4o' }],
+    });
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: {
+        message: ANY_MESSAGE,
+        type: 'invalid_request_error',
+        param: 'targets.0.provider',
+        code: null,
+      },
+    });
+  });
+
   it('replaces the targets in the order sent and moves only the update date forward', async () => {
     const name = uniqueName();
     await createBackdatedAlias(name);
