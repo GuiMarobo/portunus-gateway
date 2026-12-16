@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { GatewayConfig } from '../../gateway-config';
+import { catalogCache } from '../../shared/infrastructure/catalog-cache';
 import { PROVIDER_REGISTRY, type ProviderRegistry } from '../providers/domain/provider-registry';
 import { ProvidersModule } from '../providers/providers.module';
 import { CreateAliasUseCase } from './application/create-alias.use-case';
@@ -8,6 +10,7 @@ import { ListAliasesUseCase } from './application/list-aliases.use-case';
 import { ReplaceAliasTargetsUseCase } from './application/replace-alias-targets.use-case';
 import { ALIAS_CATALOG } from './domain/alias-catalog';
 import { ALIAS_REPOSITORY, type AliasRepository } from './domain/alias.repository';
+import { CachedAliasRepository } from './infrastructure/cached-alias.repository';
 import { DrizzleAliasRepository } from './infrastructure/drizzle-alias.repository';
 import { AliasesController } from './presentation/aliases.controller';
 import { ModelsController } from './presentation/models.controller';
@@ -16,7 +19,13 @@ import { ModelsController } from './presentation/models.controller';
   imports: [ProvidersModule],
   controllers: [AliasesController, ModelsController],
   providers: [
-    { provide: ALIAS_REPOSITORY, useClass: DrizzleAliasRepository },
+    DrizzleAliasRepository,
+    {
+      provide: ALIAS_REPOSITORY,
+      useFactory: (aliases: DrizzleAliasRepository, config: GatewayConfig) =>
+        new CachedAliasRepository(aliases, catalogCache(config.CATALOG_CACHE_TTL_SECONDS)),
+      inject: [DrizzleAliasRepository, GatewayConfig],
+    },
     { provide: ALIAS_CATALOG, useExisting: ALIAS_REPOSITORY },
     {
       provide: CreateAliasUseCase,

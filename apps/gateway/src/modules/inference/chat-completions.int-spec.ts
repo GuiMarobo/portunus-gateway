@@ -362,9 +362,13 @@ describe('POST /v1/chat/completions', () => {
     expect(allLines).not.toContain(completion.choices[0]?.message.content);
   });
 
-  it('serves the next call with the new target model right after the alias targets are replaced', async () => {
+  it('serves the next call with the new target model right after the alias targets are replaced, even with the alias cached', async () => {
     const alias = `alias-${randomUUID()}`;
     await createMockAlias(alias, 'mock-small');
+    const beforeReplacing = await sdk().chat.completions.create({
+      ...MINIMAL_REQUEST,
+      model: alias,
+    });
 
     const replaced = await fetch(`${baseUrl}/admin/aliases/${alias}/targets`, {
       method: 'PUT',
@@ -373,13 +377,31 @@ describe('POST /v1/chat/completions', () => {
     });
     const completion = await sdk().chat.completions.create({ ...MINIMAL_REQUEST, model: alias });
 
+    expect(beforeReplacing.model).toBe('mock-small');
     expect(replaced.status).toBe(200);
     expect(completion.model).toBe('mock-large');
   });
 
-  it('answers the next call with model_not_found right after the alias is deleted', async () => {
+  it('serves an alias right after it is created, even with its absence cached by an earlier call', async () => {
+    const alias = `alias-${randomUUID()}`;
+    const beforeCreating = await sdk()
+      .chat.completions.create({ ...MINIMAL_REQUEST, model: alias })
+      .then(
+        () => undefined,
+        (rejection: unknown) => rejection,
+      );
+
+    await createMockAlias(alias, 'mock-small');
+    const completion = await sdk().chat.completions.create({ ...MINIMAL_REQUEST, model: alias });
+
+    expect(beforeCreating).toBeInstanceOf(OpenAI.NotFoundError);
+    expect(completion.model).toBe('mock-small');
+  });
+
+  it('answers the next call with model_not_found right after the alias is deleted, even with the alias cached', async () => {
     const alias = `alias-${randomUUID()}`;
     await createMockAlias(alias, 'mock-small');
+    await sdk().chat.completions.create({ ...MINIMAL_REQUEST, model: alias });
 
     const deleted = await fetch(`${baseUrl}/admin/aliases/${alias}`, {
       method: 'DELETE',

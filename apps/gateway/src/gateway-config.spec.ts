@@ -52,6 +52,7 @@ describe('gateway configuration', () => {
         OPENAI_BASE_URL: OPENAI_DEFAULT_BASE_URL,
         PROVIDER_TIMEOUT_MS: 30000,
         CHAT_BODY_LIMIT_BYTES: 1_048_576,
+        CATALOG_CACHE_TTL_SECONDS: 30,
       },
     ],
     [
@@ -120,6 +121,8 @@ describe('gateway configuration', () => {
     [{ PROVIDER_TIMEOUT_MS: '300000' }, { PROVIDER_TIMEOUT_MS: 300_000 }],
     [{ CHAT_BODY_LIMIT_BYTES: '1024' }, { CHAT_BODY_LIMIT_BYTES: 1024 }],
     [{ CHAT_BODY_LIMIT_BYTES: '16777216' }, { CHAT_BODY_LIMIT_BYTES: 16_777_216 }],
+    [{ CATALOG_CACHE_TTL_SECONDS: '1' }, { CATALOG_CACHE_TTL_SECONDS: 1 }],
+    [{ CATALOG_CACHE_TTL_SECONDS: '300' }, { CATALOG_CACHE_TTL_SECONDS: 300 }],
     [
       { LOG_LEVEL: 'silent', LOG_PRETTY: 'true' },
       { LOG_LEVEL: 'silent', LOG_PRETTY: true },
@@ -257,6 +260,8 @@ describe('gateway configuration', () => {
     ['CHAT_BODY_LIMIT_BYTES', '16777217'],
     ['CHAT_BODY_LIMIT_BYTES', '2048.5'],
     ['CHAT_BODY_LIMIT_BYTES', '1MiB'],
+    ['CATALOG_CACHE_TTL_SECONDS', '0'],
+    ['CATALOG_CACHE_TTL_SECONDS', '301'],
   ])('refuses to build the application when %s is %j', async (variable, value) => {
     const error = await rejectionOf(
       createApp(testEnvironment({ [variable]: value }), new MemoryLogDestination()),

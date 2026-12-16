@@ -39,6 +39,8 @@ const BYTES_PER_MIB = 1024 * BYTES_PER_KIB;
 const DEFAULT_CHAT_BODY_LIMIT_BYTES = BYTES_PER_MIB;
 const MIN_CHAT_BODY_LIMIT_BYTES = BYTES_PER_KIB;
 const MAX_CHAT_BODY_LIMIT_BYTES = 16 * BYTES_PER_MIB;
+const DEFAULT_CATALOG_CACHE_TTL_SECONDS = 30;
+const MAX_CATALOG_CACHE_TTL_SECONDS = 300;
 
 const booleanFlag = z.enum(['true', 'false']).transform((flag) => BOOLEAN_FLAGS[flag]);
 const httpUrl = z.url({ protocol: HTTP_URL_PROTOCOL });
@@ -94,6 +96,9 @@ export const gatewayConfigSchema = z
     CHAT_BODY_LIMIT_BYTES: integerFromEnv(
       z.number().min(MIN_CHAT_BODY_LIMIT_BYTES).max(MAX_CHAT_BODY_LIMIT_BYTES),
     ).default(DEFAULT_CHAT_BODY_LIMIT_BYTES),
+    CATALOG_CACHE_TTL_SECONDS: integerFromEnv(
+      z.number().positive().max(MAX_CATALOG_CACHE_TTL_SECONDS),
+    ).default(DEFAULT_CATALOG_CACHE_TTL_SECONDS),
   })
   .refine((config) => !(config.NODE_ENV === 'production' && config.LOG_PRETTY), {
     path: ['LOG_PRETTY'],

@@ -92,6 +92,19 @@ O limite de corpo é checado pelo Fastify ao ler o corpo, antes do guard de aute
 
 O `PROVIDER_TIMEOUT_MS` padrão (30 s) é maior que o `SHUTDOWN_TIMEOUT_MS` (8 s): uma inferência em andamento durante o desligamento pode ser cortada. A política de dreno de inferências fica para o E7/E16.
 
+### Cache do catálogo (aliases e preços)
+
+| Variável                    | Padrão         | Para que serve                                                                                              |
+| --------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------- |
+| `CATALOG_CACHE_TTL_SECONDS` | `30` (1 a 300) | Por quanto tempo cada instância guarda em memória os alvos de um alias e o histórico de preços de um modelo |
+
+A inferência não consulta o Postgres a cada requisição para resolver o alias e o preço: cada instância guarda o resultado em memória por até `CATALOG_CACHE_TTL_SECONDS`, inclusive a **ausência** (um `model` que não é alias fica lembrado como inexistente). Do preço, o cache guarda o histórico inteiro do modelo, e o preço vigente continua escolhido pelo instante de cada requisição; por isso um preço agendado começa a valer no instante exato, mesmo com o histórico em cache.
+
+- **Na própria instância**, as escritas de admin (criar, trocar alvos e apagar alias; cadastrar preço) apagam a entrada logo depois de gravar no banco, e a próxima chamada já enxerga a mudança.
+- **Entre instâncias**, não há aviso: as outras continuam com o valor antigo até a entrada expirar. Com várias réplicas, uma mudança de alias ou de preço pode levar até `CATALOG_CACHE_TTL_SECONDS` para valer em todas. Um preço agendado não sofre esse atraso, desde que tenha sido cadastrado com pelo menos um TTL de antecedência.
+- Cada cache guarda no máximo 10.000 entradas e, ao encher, descarta a menos usada recentemente, para que uma enxurrada de `model` inválidos não faça a memória crescer sem limite.
+- Sem a entrada no cache e com o Postgres fora do ar, a inferência responde `503` (`service_unavailable`); a falha não fica guardada.
+
 Se a porta 5432 do host já estiver ocupada e o Compose subir com `POSTGRES_HOST_PORT=55432`, ajuste a porta no `DATABASE_URL` do `.env`. O `pnpm db:migrate` usa o `DATABASE_URL` do ambiente ou, na falta dele, o de `apps/gateway/.env`.
 
 ## Chat completions: `POST /v1/chat/completions`
