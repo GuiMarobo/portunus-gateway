@@ -207,6 +207,12 @@ describe('max_completion_tokens', () => {
 
     expectRejection(body, 'max_tokens', 'invalid_value');
   });
+
+  it('reports an out-of-range max_completion_tokens before the conflict of sending both', () => {
+    const body = { ...minimalRequest, max_tokens: 10, max_completion_tokens: 0 };
+
+    expectRejection(body, 'max_completion_tokens', null);
+  });
 });
 
 describe('toChatRequest', () => {
