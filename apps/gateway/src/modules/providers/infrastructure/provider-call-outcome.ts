@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { EmbeddingEncodingFormat } from '../../inference/domain/embeddings-request';
 import {
   FINISH_REASONS,
   type ProviderCompletion,
@@ -59,8 +60,9 @@ export function completionFromOutcome(outcome: ProviderCallOutcome): ProviderCom
 export function embeddingsFromOutcome(
   outcome: ProviderCallOutcome,
   inputCount: number,
+  encodingFormat: EmbeddingEncodingFormat,
 ): ProviderEmbeddings {
-  return embeddingsFromResponse(successfulResponseOf(outcome), inputCount);
+  return embeddingsFromResponse(successfulResponseOf(outcome), inputCount, encodingFormat);
 }
 
 function successfulResponseOf(outcome: ProviderCallOutcome): ProviderResponse {
@@ -112,9 +114,14 @@ function completionFromResponse(response: ProviderResponse): ProviderCompletion 
 function embeddingsFromResponse(
   response: ProviderResponse,
   inputCount: number,
+  encodingFormat: EmbeddingEncodingFormat,
 ): ProviderEmbeddings {
   const parsed = embeddingListSchema.safeParse(parseJson(response.body));
-  if (!parsed.success || !hasOneEntryPerInputInOrder(parsed.data.data, inputCount)) {
+  if (
+    !parsed.success ||
+    !hasOneEntryPerInputInOrder(parsed.data.data, inputCount) ||
+    !parsed.data.data.every((entry) => isEncodedAs(entry.embedding, encodingFormat))
+  ) {
     throw new ProviderInvalidResponseError();
   }
   const list = parsed.data;
@@ -133,4 +140,11 @@ function hasOneEntryPerInputInOrder(
   return (
     entries.length === inputCount && entries.every((entry, position) => entry.index === position)
   );
+}
+
+function isEncodedAs(
+  embedding: readonly number[] | string,
+  encodingFormat: EmbeddingEncodingFormat,
+): boolean {
+  return encodingFormat === 'base64' ? typeof embedding === 'string' : Array.isArray(embedding);
 }

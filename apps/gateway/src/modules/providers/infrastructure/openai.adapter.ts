@@ -1,5 +1,8 @@
 import type { ChatRequest } from '../../inference/domain/chat-request';
-import type { EmbeddingsRequest } from '../../inference/domain/embeddings-request';
+import type {
+  EmbeddingEncodingFormat,
+  EmbeddingsRequest,
+} from '../../inference/domain/embeddings-request';
 import type {
   LlmProvider,
   ProviderCallContext,
@@ -20,6 +23,7 @@ const EMBEDDINGS_PATH = '/embeddings';
 const REQUEST_ID_HEADER = 'x-request-id';
 const JSON_MEDIA_TYPE = 'application/json';
 const MAX_ERROR_BODY_BYTES = 64 * 1024;
+const DEFAULT_ENCODING_FORMAT: EmbeddingEncodingFormat = 'float';
 
 export interface OpenAiAdapterOptions {
   readonly baseUrl: string;
@@ -49,6 +53,7 @@ export class OpenAiAdapter implements LlmProvider {
     return embeddingsFromOutcome(
       await this.call(this.embeddingsUrl, toOpenAiEmbeddingsRequest(request), context),
       request.input.length,
+      request.encodingFormat ?? DEFAULT_ENCODING_FORMAT,
     );
   }
 
