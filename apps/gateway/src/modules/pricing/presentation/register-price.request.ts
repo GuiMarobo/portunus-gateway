@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { Money } from '../domain/money';
 import { priceModelSchema } from './price-model.schema';
+import { priceProviderSchema } from './price-provider.schema';
 
 const POSTGRES_BIGINT_MAX = 2n ** 63n - 1n;
 const LARGEST_STORABLE_PRICE = Money.ofMicroUsd(POSTGRES_BIGINT_MAX);
@@ -20,7 +21,7 @@ const dollarsPerMillionTokensSchema = z.string().transform((text, context) => {
 });
 
 export const registerPriceRequestSchema = z.object({
-  provider: z.string(),
+  provider: priceProviderSchema,
   model: priceModelSchema,
   input_usd_per_1m: dollarsPerMillionTokensSchema,
   output_usd_per_1m: dollarsPerMillionTokensSchema,
