@@ -1,5 +1,6 @@
 import type { Clock } from '../../../shared/domain/clock';
 import type { CatalogPrice, NewCatalogPrice } from '../domain/catalog-price';
+import { type PricePeriod, toPricePeriods } from '../domain/price-period';
 import { startsInThePast } from '../domain/price-start';
 import { PriceStartsInThePastError } from '../domain/price-starts-in-the-past.error';
 import type { PriceRepository } from '../domain/price.repository';
@@ -14,12 +15,19 @@ export class RegisterPriceUseCase {
     private readonly clock: Clock,
   ) {}
 
-  execute({ validFrom, ...price }: PriceRegistration): Promise<CatalogPrice> {
+  async execute({ validFrom, ...price }: PriceRegistration): Promise<PricePeriod> {
     const now = this.clock.now();
     const start = validFrom ?? now;
     if (startsInThePast(start, now)) {
-      return Promise.reject(new PriceStartsInThePastError());
+      throw new PriceStartsInThePastError();
     }
-    return this.prices.create({ ...price, validFrom: start });
+    const registered = await this.prices.create({ ...price, validFrom: start });
+    return this.periodOf(registered);
+  }
+
+  private async periodOf(registered: CatalogPrice): Promise<PricePeriod> {
+    const history = await this.prices.historyInStartOrder(registered.provider, registered.model);
+    const period = toPricePeriods(history).find(({ price }) => price.id === registered.id);
+    return period ?? { price: registered, validUntil: null };
   }
 }

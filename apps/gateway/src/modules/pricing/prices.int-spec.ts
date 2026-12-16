@@ -101,6 +101,17 @@ describe('/admin/prices', () => {
     });
   });
 
+  it('answers a price registered before a later one with valid_until where the later one starts', async () => {
+    const model = uniqueModel();
+
+    const later = await registerPrice({ ...validPrice(model), valid_from: NEXT_MONTH });
+    const earlier = await registerPrice({ ...validPrice(model), valid_from: NEXT_WEEK });
+
+    expect(await later.json()).toMatchObject({ valid_from: NEXT_MONTH, valid_until: null });
+    expect(earlier.status).toBe(201);
+    expect(await earlier.json()).toMatchObject({ valid_from: NEXT_WEEK, valid_until: NEXT_MONTH });
+  });
+
   it('registers the largest price a bigint stores, reading it back exactly', async () => {
     const response = await registerPrice({
       ...validPrice(uniqueModel()),

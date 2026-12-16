@@ -15,7 +15,6 @@ import {
 } from './price.response';
 import { type RegisterPriceRequest, registerPriceRequestSchema } from './register-price.request';
 
-const NOT_YET_SUPERSEDED = null;
 const PRICE_STARTS_IN_THE_PAST_MESSAGE =
   'valid_from must not be in the past: a past start would rewrite the cost of past requests.';
 const VALID_FROM_PARAM = 'valid_from';
@@ -48,14 +47,14 @@ export class PricesController {
     @Body(new ZodValidationPipe(registerPriceRequestSchema)) request: RegisterPriceRequest,
   ): Promise<PriceResponse> {
     try {
-      const registered = await this.registerPrice.execute({
+      const { price, validUntil } = await this.registerPrice.execute({
         provider: request.provider,
         model: request.model,
         inputPerMillionTokens: request.input_usd_per_1m,
         outputPerMillionTokens: request.output_usd_per_1m,
         validFrom: request.valid_from,
       });
-      return toPriceResponse(registered, NOT_YET_SUPERSEDED);
+      return toPriceResponse(price, validUntil);
     } catch (error) {
       throw toHttpError(error);
     }
