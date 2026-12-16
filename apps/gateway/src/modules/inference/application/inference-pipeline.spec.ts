@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { ProviderTimeoutError } from '../../providers/domain/provider-timeout.error';
 import { Money } from '../../pricing/domain/money';
+import type { LlmProvider } from '../../providers/domain/llm-provider';
+import type { ProviderRegistry } from '../../providers/domain/provider-registry';
 import type { ChatAnswer, InferenceAnswer } from '../domain/inference-answer';
 import type { InferenceContext } from '../domain/inference-context';
 import type { InferenceStage, NextStage } from '../domain/inference-stage';
 import { InferencePipeline } from './inference-pipeline';
 import { PipelineAssemblyError } from './pipeline-assembly.error';
+import { ProviderStage } from './provider.stage';
 
 const CONTEXT: InferenceContext = {
   tenant: {
@@ -137,6 +140,20 @@ describe('InferencePipeline', () => {
 
   it('fails as misassembled when the last stage calls next', async () => {
     const pipeline = new InferencePipeline([recordingPassThrough('first', [])]);
+
+    await expect(pipeline.run(CONTEXT)).rejects.toThrow(PipelineAssemblyError);
+  });
+
+  it('fails as misassembled when the provider stage runs without a router choosing a target', async () => {
+    const answeringProvider: LlmProvider = {
+      chat: () => Promise.resolve(PROVIDER_ANSWER.completion),
+      embed: () => Promise.reject(new Error('not called')),
+    };
+    const everyProviderConfigured: ProviderRegistry = {
+      isConfigured: () => true,
+      get: () => answeringProvider,
+    };
+    const pipeline = new InferencePipeline([new ProviderStage(everyProviderConfigured)]);
 
     await expect(pipeline.run(CONTEXT)).rejects.toThrow(PipelineAssemblyError);
   });
