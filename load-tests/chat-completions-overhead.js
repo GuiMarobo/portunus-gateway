@@ -16,6 +16,11 @@ const REQUEST_TIMEOUT = '10s';
 const MOCK_API_KEY = 'k6-load-test';
 const HTTP_OK = 200;
 const HTTP_CREATED = 201;
+const HTTP_CONFLICT = 409;
+const LOAD_ALIAS = 'k6-overhead';
+const LOAD_TARGET = { provider: 'mock', model: 'mock-k6-overhead' };
+const LOAD_PRICE = { input_usd_per_1m: '0.15', output_usd_per_1m: '0.60' };
+const COST_HEADER = 'X-Gateway-Cost-Usd';
 const PRE_ALLOCATED_VUS_PER_REQUEST_PER_SECOND = 0.25;
 const MAX_VUS_PER_REQUEST_PER_SECOND = 1;
 const MIN_PRE_ALLOCATED_VUS = 20;
@@ -26,7 +31,7 @@ const GATEWAY = 'gateway';
 const TARGETS = [DIRECT, GATEWAY];
 
 const CHAT_BODY = JSON.stringify({
-  model: 'gpt-4o-mini',
+  model: LOAD_ALIAS,
   messages: [
     { role: 'system', content: 'You are a concise assistant.' },
     { role: 'user', content: 'Explain in one paragraph what an API gateway does.' },
@@ -122,14 +127,38 @@ function record(target, response) {
   }
 }
 
-function adminPost(path, body) {
-  const response = http.post(`${GATEWAY_URL}${path}`, JSON.stringify(body), {
+function adminRequest(method, path, body, expectedStatuses) {
+  const response = http.request(method, `${GATEWAY_URL}${path}`, JSON.stringify(body), {
     headers: { authorization: `Bearer ${ADMIN_API_KEY}`, 'content-type': 'application/json' },
   });
-  if (response.status !== HTTP_CREATED) {
-    exec.test.abort(`POST ${path} answered ${String(response.status)}: ${response.body}`);
+  if (!expectedStatuses.includes(response.status)) {
+    exec.test.abort(`${method} ${path} answered ${String(response.status)}: ${response.body}`);
   }
-  return response.json();
+  return response;
+}
+
+function adminPost(path, body) {
+  return adminRequest('POST', path, body, [HTTP_CREATED]).json();
+}
+
+function catalogPricedAlias() {
+  const targets = [LOAD_TARGET];
+  const created = adminRequest('POST', '/admin/aliases', { name: LOAD_ALIAS, targets }, [
+    HTTP_CREATED,
+    HTTP_CONFLICT,
+  ]);
+  if (created.status === HTTP_CONFLICT) {
+    adminRequest('PUT', `/admin/aliases/${LOAD_ALIAS}/targets`, { targets }, [HTTP_OK]);
+  }
+  adminPost('/admin/prices', { ...LOAD_TARGET, ...LOAD_PRICE });
+}
+
+function abortUnlessPriced(response) {
+  if (response.headers[COST_HEADER] === undefined) {
+    exec.test.abort(
+      `the gateway answered without ${COST_HEADER}: the alias ${LOAD_ALIAS} has no price`,
+    );
+  }
 }
 
 function abortUnlessMockLatencyApplies(target, response) {
@@ -150,8 +179,11 @@ export function setup() {
   }
   const tenant = adminPost('/admin/tenants', { name: `k6-overhead-${String(Date.now())}` });
   const issued = adminPost(`/admin/tenants/${tenant.id}/api-keys`, { name: 'k6-overhead' });
+  catalogPricedAlias();
   abortUnlessMockLatencyApplies(DIRECT, callDirect());
-  abortUnlessMockLatencyApplies(GATEWAY, callGateway(issued.key));
+  const gatewayResponse = callGateway(issued.key);
+  abortUnlessMockLatencyApplies(GATEWAY, gatewayResponse);
+  abortUnlessPriced(gatewayResponse);
   return { apiKey: issued.key };
 }
 
