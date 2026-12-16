@@ -48,8 +48,12 @@ const providerApiKey = z.string().regex(WITHOUT_WHITESPACE, {
   message: 'must be non-empty and without whitespace',
 });
 
+function emptyAsUnset(value: unknown): unknown {
+  return value === '' ? undefined : value;
+}
+
 function unsetWhenEmpty<TSchema extends z.ZodType>(schema: TSchema) {
-  return z.preprocess((value) => (value === '' ? undefined : value), schema.optional());
+  return z.preprocess(emptyAsUnset, schema.optional());
 }
 
 export const gatewayConfigSchema = z
@@ -89,7 +93,7 @@ export const gatewayConfigSchema = z
     MOCK_PROVIDER_BASE_URL: unsetWhenEmpty(httpUrl),
     MOCK_PROVIDER_API_KEY: unsetWhenEmpty(providerApiKey),
     OPENAI_API_KEY: unsetWhenEmpty(providerApiKey),
-    OPENAI_BASE_URL: httpUrl.default(DEFAULT_OPENAI_BASE_URL),
+    OPENAI_BASE_URL: z.preprocess(emptyAsUnset, httpUrl.default(DEFAULT_OPENAI_BASE_URL)),
     PROVIDER_TIMEOUT_MS: integerFromEnv(
       z.number().min(MIN_PROVIDER_TIMEOUT_MS).max(MAX_PROVIDER_TIMEOUT_MS),
     ).default(DEFAULT_PROVIDER_TIMEOUT_MS),
