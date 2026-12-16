@@ -1,3 +1,5 @@
+import { NegativeMoneyError } from './negative-money.error';
+
 const DECIMAL_PLACES = 6;
 const MICRO_USD_PER_DOLLAR = 10n ** BigInt(DECIMAL_PLACES);
 const DOLLARS_TEXT = new RegExp(`^(\\d+)(?:\\.(\\d{1,${String(DECIMAL_PLACES)}}))?$`);
@@ -18,6 +20,7 @@ export class Money {
   }
 
   static ofMicroUsd(microUsd: bigint): Money {
+    if (microUsd < 0n) throw new NegativeMoneyError();
     return new Money(microUsd);
   }
 

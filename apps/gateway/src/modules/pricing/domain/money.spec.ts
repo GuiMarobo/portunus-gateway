@@ -1,5 +1,6 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { Money } from './money';
+import { NegativeMoneyError } from './negative-money.error';
 
 describe('Money.parseDollars', () => {
   it.each([
@@ -54,5 +55,18 @@ describe('Money arithmetic', () => {
     expectTypeOf<number>().not.toExtend<Money>();
     expectTypeOf<bigint>().not.toExtend<Money>();
     expectTypeOf<{ readonly microUsd: bigint }>().not.toExtend<Money>();
+  });
+});
+
+describe('Money.ofMicroUsd', () => {
+  it.each([
+    ['zero', 0n],
+    ['one micro-dollar', 1n],
+  ])('accepts %s', (_case, microUsd) => {
+    expect(Money.ofMicroUsd(microUsd).microUsd).toBe(microUsd);
+  });
+
+  it('rejects a negative amount, which no price or cost can be', () => {
+    expect(() => Money.ofMicroUsd(-1n)).toThrow(NegativeMoneyError);
   });
 });
