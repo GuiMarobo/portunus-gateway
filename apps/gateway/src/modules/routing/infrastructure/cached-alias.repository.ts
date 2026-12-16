@@ -16,24 +16,30 @@ export class CachedAliasRepository implements AliasRepository, AliasCatalog {
   }
 
   async create(alias: NewModelAlias): Promise<ModelAlias> {
-    const created = await this.aliases.create(alias);
-    this.cache.invalidate(alias.name);
-    return created;
+    try {
+      return await this.aliases.create(alias);
+    } finally {
+      this.cache.invalidate(alias.name);
+    }
   }
 
   async replaceTargets(
     name: string,
     targets: readonly AliasTarget[],
   ): Promise<ModelAlias | undefined> {
-    const replaced = await this.aliases.replaceTargets(name, targets);
-    this.cache.invalidate(name);
-    return replaced;
+    try {
+      return await this.aliases.replaceTargets(name, targets);
+    } finally {
+      this.cache.invalidate(name);
+    }
   }
 
   async deleteByName(name: string): Promise<boolean> {
-    const deleted = await this.aliases.deleteByName(name);
-    this.cache.invalidate(name);
-    return deleted;
+    try {
+      return await this.aliases.deleteByName(name);
+    } finally {
+      this.cache.invalidate(name);
+    }
   }
 
   list(): Promise<ModelAlias[]> {

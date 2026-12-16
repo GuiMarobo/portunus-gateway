@@ -26,15 +26,19 @@ function priceOf(inputMicroUsd: bigint, validFrom: Date): NewCatalogPrice {
 
 const CURRENT_PRICE = priceOf(1_000_000n, new Date('2026-12-01T00:00:00.000Z'));
 const SCHEDULED_PRICE = priceOf(3_000_000n, SCHEDULED_START);
+const LOST_ACKNOWLEDGEMENT = new Error('connection lost after the commit');
 
 class InMemoryPriceRepository implements PriceRepository {
   historyReads = 0;
+  losesAcknowledgements = false;
   private readonly prices: CatalogPrice[] = [];
 
   create(price: NewCatalogPrice): Promise<CatalogPrice> {
     const created = { ...price, id: String(this.prices.length), createdAt: REGISTERED_AT };
     this.prices.push(created);
-    return Promise.resolve(created);
+    return this.losesAcknowledgements
+      ? Promise.reject(LOST_ACKNOWLEDGEMENT)
+      : Promise.resolve(created);
   }
 
   historyInStartOrder(provider: string, model: string): Promise<CatalogPrice[]> {
@@ -73,6 +77,18 @@ describe('CachedPriceRepository', () => {
 
     await prices.historyOf('mock', 'mock-small');
     await prices.create(SCHEDULED_PRICE);
+
+    expect(await prices.historyOf('mock', 'mock-small')).toHaveLength(2);
+  });
+
+  it('includes a price whose registration committed but lost its acknowledgement in the next history lookup', async () => {
+    const database = new InMemoryPriceRepository();
+    const prices = cachedOver(database);
+    await database.create(CURRENT_PRICE);
+
+    await prices.historyOf('mock', 'mock-small');
+    database.losesAcknowledgements = true;
+    await expect(prices.create(SCHEDULED_PRICE)).rejects.toBe(LOST_ACKNOWLEDGEMENT);
 
     expect(await prices.historyOf('mock', 'mock-small')).toHaveLength(2);
   });

@@ -18,9 +18,11 @@ export class CachedPriceRepository implements PriceRepository {
   }
 
   async create(price: NewCatalogPrice): Promise<CatalogPrice> {
-    const created = await this.prices.create(price);
-    this.cache.invalidate(historyKey(price.provider, price.model));
-    return created;
+    try {
+      return await this.prices.create(price);
+    } finally {
+      this.cache.invalidate(historyKey(price.provider, price.model));
+    }
   }
 
   historyInStartOrder(provider: string, model: string): Promise<CatalogPrice[]> {
