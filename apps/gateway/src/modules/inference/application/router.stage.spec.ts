@@ -51,6 +51,23 @@ const CATALOG = new FakeAliasCatalog(
   ]),
 );
 
+const LONGEST_ALIAS_NAME = 'a'.repeat(64);
+const TOO_LONG_ALIAS_NAME = 'a'.repeat(65);
+const UPPERCASE_ALIAS_NAME = 'Rapido';
+const ROUTED_TARGET: AliasTarget = { provider: 'mock', model: 'mock-small' };
+
+const CATALOG_WITH_MALFORMED_NAMES = new FakeAliasCatalog(
+  new Map([
+    [LONGEST_ALIAS_NAME, [ROUTED_TARGET]],
+    [TOO_LONG_ALIAS_NAME, [ROUTED_TARGET]],
+    [UPPERCASE_ALIAS_NAME, [ROUTED_TARGET]],
+  ]),
+);
+
+function withModel(model: string): InferenceContext {
+  return { ...CONTEXT, request: { ...CONTEXT.request, model } };
+}
+
 function recordingNext(received: InferenceContext[]): NextStage {
   return (context) => {
     received.push(context);
@@ -78,4 +95,33 @@ describe('RouterStage', () => {
     ).rejects.toThrow(AliasNotFoundError);
     expect(received).toEqual([]);
   });
+
+  it('routes a model at the longest alias name length', async () => {
+    const received: InferenceContext[] = [];
+
+    await new RouterStage(CATALOG_WITH_MALFORMED_NAMES).handle(
+      withModel(LONGEST_ALIAS_NAME),
+      recordingNext(received),
+    );
+
+    expect(received.map((context) => context.target)).toEqual([ROUTED_TARGET]);
+  });
+
+  it.each([
+    ['longer than 64 characters', TOO_LONG_ALIAS_NAME],
+    ['with an uppercase letter', UPPERCASE_ALIAS_NAME],
+  ])(
+    'refuses a model %s as not found, even when the catalog would answer it',
+    async (_case, model) => {
+      const received: InferenceContext[] = [];
+
+      await expect(
+        new RouterStage(CATALOG_WITH_MALFORMED_NAMES).handle(
+          withModel(model),
+          recordingNext(received),
+        ),
+      ).rejects.toThrow(AliasNotFoundError);
+      expect(received).toEqual([]);
+    },
+  );
 });

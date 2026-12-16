@@ -1,6 +1,5 @@
 import { z } from 'zod';
-
-const ALIAS_NAME_FORMAT = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+import { ALIAS_NAME_FORMAT } from '../domain/model-alias';
 const ALIAS_NAME_FORMAT_MESSAGE =
   'name must start with a lowercase letter or digit and have up to 64 lowercase letters, digits, ".", "_" or "-".';
 const MIN_TARGETS = 1;

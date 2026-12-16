@@ -1,3 +1,9 @@
+export const ALIAS_NAME_FORMAT = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+export function isAliasName(name: string): boolean {
+  return ALIAS_NAME_FORMAT.test(name);
+}
+
 export interface AliasTarget {
   readonly provider: string;
   readonly model: string;
