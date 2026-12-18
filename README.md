@@ -259,7 +259,14 @@ Medição de referência (2026-12-03; Apple M2 de 8 núcleos, 8 GiB, macOS 15.3,
 
 A linha de 200 req/s é a rodada mediana de três (overhead p95 entre 1,7 e 2,2 ms). As duas metas do ARQUITETURA §13 medidas aqui são atingidas: overhead p95 < 20 ms e ≥ 500 req/s contra o mock.
 
-Medição do E4 (2026-12-16; Windows 11, 14 núcleos lógicos, Docker Desktop com WSL2, Node 22; alias com preço, router e custo na esteira): as rodadas do k6 nesta máquina ficaram `invalid`, com timeouts de 30 s nas chamadas do gateway ao mock, ao Redis e ao Postgres. O proxy do Docker Desktop, atravessado nos dois sentidos (o k6 entrando por `host.docker.internal` e o gateway saindo para os containers), satura. A mesma carga gerada no host, em taxa constante de 200 req/s por 30 s, deu overhead p50 / p95 / p99 de 4,1 / 6,1 / 6,2 ms, sem erros, abaixo da meta. A 500 req/s, nem o caminho direto host → mock se sustenta nesta máquina, então a meta de ≥ 500 req/s não foi medida no E4. Se o k6 nesta configuração mostrar timeouts que o gateway não tem quando chamado do host, desconfie do proxy antes do código. O detalhe está na seção "Fechamento do épico" da [spec do E4](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/specs/e4-aliases-precos-e-custo/spec.md).
+Medição do E4 (2026-12-18; AMD Ryzen 5 3600X com 6 núcleos e 12 threads, 16 GB, Windows 11 Pro, Docker Desktop 4.86 com WSL2, Node 22.23.5, `NODE_ENV=production`; alias com preço, router e custo na esteira), **pareada com o E3 na mesma máquina** (a `main` num worktree, com o cenário do E3, alternando E3 e E4):
+
+| Código | 200 req/s, overhead p95 | 500 req/s, overhead p95 | Erros |
+| ------ | ----------------------- | ----------------------- | ----- |
+| E3     | 3,6 e 3,1 ms            | 26,3 e 17,8 ms          | 0 %   |
+| E4     | 3,5 e 3,0 ms            | 14,1 e 15,7 ms          | 0 %   |
+
+A 200 req/s, o E4 não acrescenta overhead mensurável ao E3, e a meta é atingida. A 500 req/s (sustentados, sem erro), a cauda desta máquina oscila em torno dos 20 ms com os dois códigos, e algumas rodadas têm iterações descartadas: é o joelho do Docker Desktop no Windows, não do E4. Os números do Mac e do Windows não se comparam entre si; para comparar dois épicos, meça os dois na mesma máquina. Uma primeira tentativa, num notebook com proxy, ficou `invalid` com timeouts de 30 s no encaminhamento do Docker Desktop: se o k6 mostrar timeouts que o gateway não tem quando chamado do host, desconfie da rede antes do código. O detalhe está na seção "Fechamento do épico" da [spec do E4](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/specs/e4-aliases-precos-e-custo/spec.md).
 
 O ADR 008 previa comparar o `FastifyAdapter` com o adapter Express do Nest. Com o mesmo script, numa branch descartável (nunca mergeada), o Fastify ficou ~0,3 ms mais rápido no overhead p50 (1,2–1,3 contra 1,5 ms a 200 req/s) e empatou no p95; o detalhe está no [ADR 008](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/008-fastify-em-vez-de-express-no-nestjs.md).
 
