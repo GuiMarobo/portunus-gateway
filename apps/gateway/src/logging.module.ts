@@ -21,8 +21,10 @@ const CREDENTIAL_PATHS = [
   'req.headers["x-api-key"]',
   'req.headers.cookie',
   'res.headers["set-cookie"]',
-  'PROVIDER_API_KEY',
-  '*.PROVIDER_API_KEY',
+  'MOCK_PROVIDER_API_KEY',
+  '*.MOCK_PROVIDER_API_KEY',
+  'OPENAI_API_KEY',
+  '*.OPENAI_API_KEY',
 ];
 
 const QUERY_STRING_SEPARATOR = '?';

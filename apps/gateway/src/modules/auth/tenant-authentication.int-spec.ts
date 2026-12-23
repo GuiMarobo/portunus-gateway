@@ -1,18 +1,16 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Controller, Get, Module } from '@nestjs/common';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import OpenAI from 'openai';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../app.factory';
 import { FixedClock } from '../../testing/fixed-clock';
 import { isCompletedRequestLine, MemoryLogDestination } from '../../testing/memory-log-destination';
+import { TenantProbeModule } from '../../testing/tenant-probe.module';
 import { TEST_ADMIN_API_KEY } from '../../testing/test-environment';
 import {
   startTestInfrastructure,
   type TestInfrastructure,
 } from '../../testing/test-infrastructure';
-import type { AuthenticatedTenant } from './domain/authenticated-tenant';
-import { CurrentTenant } from './presentation/current-tenant.decorator';
 
 const LOOPBACK = '127.0.0.1';
 const EPHEMERAL_PORT = 0;
@@ -28,17 +26,6 @@ const ADMIN_HEADERS = {
   authorization: `Bearer ${TEST_ADMIN_API_KEY}`,
   'content-type': 'application/json',
 };
-
-@Controller('v1/tenant-probe')
-class TenantProbeController {
-  @Get()
-  echo(@CurrentTenant() tenant: AuthenticatedTenant): AuthenticatedTenant {
-    return tenant;
-  }
-}
-
-@Module({ controllers: [TenantProbeController] })
-class TenantProbeModule {}
 
 interface IssuedKey {
   readonly id: string;

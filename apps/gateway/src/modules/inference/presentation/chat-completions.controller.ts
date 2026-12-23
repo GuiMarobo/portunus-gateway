@@ -1,9 +1,8 @@
-import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
+import { Body, Controller, HttpCode, HttpStatus, Post, Res } from '@nestjs/common';
 import { CurrentRequestId } from '../../../request-id.decorator';
 import { ZodValidationPipe } from '../../../zod-validation.pipe';
 import type { AuthenticatedTenant } from '../../auth/domain/authenticated-tenant';
 import { CurrentTenant } from '../../auth/presentation/current-tenant.decorator';
-import { ProviderError } from '../../providers/domain/provider.error';
 import { CompleteChatUseCase } from '../application/complete-chat.use-case';
 import {
   type ChatCompletionRequest,
@@ -11,7 +10,7 @@ import {
   toChatRequest,
 } from './chat-completion.request';
 import { type ChatCompletionResponse, toChatCompletionResponse } from './chat-completion.response';
-import { toProviderFailureError } from './provider-failure.response';
+import { type HeaderWriter, toInferenceHttpError, writeGatewayHeaders } from './inference-http';
 
 @Controller('v1/chat/completions')
 export class ChatCompletionsController {
@@ -23,6 +22,7 @@ export class ChatCompletionsController {
     @Body(new ZodValidationPipe(chatCompletionRequestSchema)) body: ChatCompletionRequest,
     @CurrentTenant() tenant: AuthenticatedTenant,
     @CurrentRequestId() requestId: string,
+    @Res({ passthrough: true }) reply: HeaderWriter,
   ): Promise<ChatCompletionResponse> {
     try {
       const completion = await this.completeChat.execute({
@@ -31,9 +31,10 @@ export class ChatCompletionsController {
         request: toChatRequest(body),
         signal: new AbortController().signal,
       });
+      writeGatewayHeaders(reply, completion);
       return toChatCompletionResponse(completion);
     } catch (error) {
-      throw error instanceof ProviderError ? toProviderFailureError(error) : error;
+      throw toInferenceHttpError(error, body.model);
     }
   }
 }

@@ -106,16 +106,21 @@ describe('request logging', () => {
     expect(logs.lines().filter((line) => line.includes('secret-marker'))).toEqual([]);
   });
 
-  it('redacts the provider API key from any logged object', () => {
+  it('redacts the provider API keys from any logged object', () => {
     app.get(Logger).log({
-      PROVIDER_API_KEY: 'provider-top-level-secret-marker',
-      config: { PROVIDER_API_KEY: 'provider-nested-secret-marker' },
+      MOCK_PROVIDER_API_KEY: 'mock-top-level-secret-marker',
+      OPENAI_API_KEY: 'openai-top-level-secret-marker',
+      config: {
+        MOCK_PROVIDER_API_KEY: 'mock-nested-secret-marker',
+        OPENAI_API_KEY: 'openai-nested-secret-marker',
+      },
     });
 
     expect(logs.entries()).toContainEqual(
       expect.objectContaining({
-        PROVIDER_API_KEY: REDACTED,
-        config: { PROVIDER_API_KEY: REDACTED },
+        MOCK_PROVIDER_API_KEY: REDACTED,
+        OPENAI_API_KEY: REDACTED,
+        config: { MOCK_PROVIDER_API_KEY: REDACTED, OPENAI_API_KEY: REDACTED },
       }),
     );
     expect(logs.lines().filter((line) => line.includes('secret-marker'))).toEqual([]);

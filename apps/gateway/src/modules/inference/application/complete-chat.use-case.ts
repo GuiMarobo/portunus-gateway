@@ -1,81 +1,44 @@
 import type { Clock } from '../../../shared/domain/clock';
-import type { MonotonicClock } from '../../../shared/domain/monotonic-clock';
 import type { RandomSource } from '../../../shared/domain/random-source';
-import type { ProviderCompletion } from '../../providers/domain/llm-provider';
-import { ProviderStatusError } from '../../providers/domain/provider-status.error';
-import { ProviderError } from '../../providers/domain/provider.error';
 import type { ChatCompletion } from '../domain/chat-completion';
+import type { ChatRequest } from '../domain/chat-request';
 import { generateCompletionId } from '../domain/completion-id';
-import type { InferenceContext } from '../domain/inference-context';
-import type { FailedProviderCall, InferenceObserver } from '../domain/inference-observer';
-import type { InferencePipeline } from './inference-pipeline';
+import type { InferenceInput } from '../domain/inference-context';
+import type { InferenceRunner } from './inference-runner';
+import { PipelineAssemblyError } from './pipeline-assembly.error';
 
 const MILLISECONDS_PER_SECOND = 1000;
 
 export class CompleteChatUseCase {
   constructor(
-    private readonly pipeline: InferencePipeline,
+    private readonly runner: InferenceRunner,
     private readonly clock: Clock,
-    private readonly monotonicClock: MonotonicClock,
     private readonly random: RandomSource,
-    private readonly observer: InferenceObserver,
   ) {}
 
-  async execute(context: InferenceContext): Promise<ChatCompletion> {
-    const startedAtMs = this.monotonicClock.nowMs();
-    const answer = await this.runPipeline(context, startedAtMs);
-    const { promptTokens, completionTokens } = answer.usage;
-    this.observer.completed({
-      model: context.request.model,
-      durationMs: this.elapsedMsSince(startedAtMs),
-      promptTokens,
-      completionTokens,
-      providerRequestId: answer.providerRequestId,
+  async execute(input: InferenceInput<ChatRequest>): Promise<ChatCompletion> {
+    const answer = await this.runner.run({
+      ...input,
+      request: { ...input.request, operation: 'chat' },
     });
+    if (answer.operation !== 'chat') {
+      throw new PipelineAssemblyError(
+        'the pipeline answered a chat request with another operation',
+      );
+    }
+    const { target, completion, cost } = answer;
+    const { promptTokens, completionTokens } = completion.usage;
     return {
       id: generateCompletionId(this.random),
       created: unixSeconds(this.clock.now()),
-      model: context.request.model,
-      message: { role: 'assistant', content: answer.content },
-      finishReason: answer.finishReason,
+      model: target.model,
+      provider: target.provider,
+      message: { role: 'assistant', content: completion.content },
+      finishReason: completion.finishReason,
       usage: { promptTokens, completionTokens, totalTokens: promptTokens + completionTokens },
+      cost,
     };
   }
-
-  private async runPipeline(
-    context: InferenceContext,
-    startedAtMs: number,
-  ): Promise<ProviderCompletion> {
-    try {
-      return await this.pipeline.run(context);
-    } catch (error) {
-      if (error instanceof ProviderError) {
-        this.observer.providerFailed(
-          failedProviderCall(error, context.request.model, this.elapsedMsSince(startedAtMs)),
-        );
-      }
-      throw error;
-    }
-  }
-
-  private elapsedMsSince(startedAtMs: number): number {
-    return this.monotonicClock.nowMs() - startedAtMs;
-  }
-}
-
-function failedProviderCall(
-  error: ProviderError,
-  model: string,
-  durationMs: number,
-): FailedProviderCall {
-  const statusFailure = error instanceof ProviderStatusError ? error : undefined;
-  return {
-    model,
-    durationMs,
-    failureKind: error.kind,
-    providerStatus: statusFailure?.status,
-    providerErrorCode: statusFailure?.code,
-  };
 }
 
 function unixSeconds(instant: Date): number {

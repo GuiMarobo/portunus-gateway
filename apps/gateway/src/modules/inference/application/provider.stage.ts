@@ -1,17 +1,47 @@
-import type { LlmProvider, ProviderCompletion } from '../../providers/domain/llm-provider';
-import type { InferenceContext } from '../domain/inference-context';
+import type { LlmProvider, ProviderCallContext } from '../../providers/domain/llm-provider';
+import type { ProviderRegistry } from '../../providers/domain/provider-registry';
+import type { AliasTarget } from '../../routing/domain/model-alias';
+import type { InferenceAnswer } from '../domain/inference-answer';
+import type { InferenceContext, InferenceRequest } from '../domain/inference-context';
 import type { InferenceStage } from '../domain/inference-stage';
+import { PipelineAssemblyError } from './pipeline-assembly.error';
 
 export class ProviderStage implements InferenceStage {
   readonly name = 'provider';
 
-  constructor(private readonly provider: LlmProvider) {}
+  constructor(private readonly providers: ProviderRegistry) {}
 
-  handle(context: InferenceContext): Promise<ProviderCompletion> {
-    return this.provider.chat(context.request, {
+  async handle(context: InferenceContext): Promise<InferenceAnswer> {
+    const { target } = context;
+    if (target === undefined) {
+      throw new PipelineAssemblyError('the provider stage ran before the router chose a target');
+    }
+    return callProvider(this.providers.get(target.provider), context.request, target, {
       tenantId: context.tenant.tenantId,
       requestId: context.requestId,
       signal: context.signal,
     });
+  }
+}
+
+async function callProvider(
+  provider: LlmProvider,
+  request: InferenceRequest,
+  target: AliasTarget,
+  callContext: ProviderCallContext,
+): Promise<InferenceAnswer> {
+  switch (request.operation) {
+    case 'chat':
+      return {
+        operation: 'chat',
+        target,
+        completion: await provider.chat({ ...request, model: target.model }, callContext),
+      };
+    case 'embeddings':
+      return {
+        operation: 'embeddings',
+        target,
+        embeddings: await provider.embed({ ...request, model: target.model }, callContext),
+      };
   }
 }

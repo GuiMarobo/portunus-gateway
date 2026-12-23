@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import type { ProviderCompletion } from '../../providers/domain/llm-provider';
 import { ProviderTimeoutError } from '../../providers/domain/provider-timeout.error';
+import { Money } from '../../pricing/domain/money';
+import type { LlmProvider } from '../../providers/domain/llm-provider';
+import type { ProviderRegistry } from '../../providers/domain/provider-registry';
+import type { ChatAnswer, InferenceAnswer } from '../domain/inference-answer';
 import type { InferenceContext } from '../domain/inference-context';
 import type { InferenceStage, NextStage } from '../domain/inference-stage';
 import { InferencePipeline } from './inference-pipeline';
 import { PipelineAssemblyError } from './pipeline-assembly.error';
+import { ProviderStage } from './provider.stage';
 
 const CONTEXT: InferenceContext = {
   tenant: {
@@ -13,33 +17,38 @@ const CONTEXT: InferenceContext = {
     keyPrefix: 'ptn_01234567',
   },
   requestId: 'req-1',
-  request: { model: 'gpt-4o', messages: [{ role: 'user', content: 'Hi' }] },
+  request: { operation: 'chat', model: 'gpt-4o', messages: [{ role: 'user', content: 'Hi' }] },
   signal: new AbortController().signal,
+  acceptedAt: new Date('2026-12-02T10:00:00.000Z'),
 };
 
-const PROVIDER_ANSWER: ProviderCompletion = {
-  content: 'Hello from the provider',
-  finishReason: 'stop',
-  model: 'gpt-4o',
-  usage: { promptTokens: 12, completionTokens: 5 },
-  providerRequestId: 'provider-req-1',
+const PROVIDER_ANSWER: ChatAnswer = {
+  operation: 'chat',
+  target: { provider: 'mock', model: 'gpt-4o' },
+  completion: {
+    content: 'Hello from the provider',
+    finishReason: 'stop',
+    model: 'gpt-4o',
+    usage: { promptTokens: 12, completionTokens: 5 },
+    providerRequestId: 'provider-req-1',
+  },
 };
 
 function stage(
   name: string,
-  handle: (next: NextStage) => Promise<ProviderCompletion>,
+  handle: (context: InferenceContext, next: NextStage) => Promise<InferenceAnswer>,
 ): InferenceStage {
-  return { name, handle: (_context, next) => handle(next) };
+  return { name, handle };
 }
 
-function answering(name: string, answer: ProviderCompletion): InferenceStage {
+function answering(name: string, answer: InferenceAnswer): InferenceStage {
   return stage(name, () => Promise.resolve(answer));
 }
 
 function recordingPassThrough(name: string, visited: string[]): InferenceStage {
-  return stage(name, (next) => {
+  return stage(name, (context, next) => {
     visited.push(name);
-    return next();
+    return next(context);
   });
 }
 
@@ -63,7 +72,10 @@ describe('InferencePipeline', () => {
 
   it('stops at a stage that answers without calling next', async () => {
     const visited: string[] = [];
-    const cachedAnswer = { ...PROVIDER_ANSWER, content: 'Hello from the cache' };
+    const cachedAnswer = {
+      ...PROVIDER_ANSWER,
+      completion: { ...PROVIDER_ANSWER.completion, content: 'Hello from the cache' },
+    };
     const pipeline = new InferencePipeline([
       recordingPassThrough('first', visited),
       answering('cache', cachedAnswer),
@@ -78,16 +90,36 @@ describe('InferencePipeline', () => {
 
   it('lets a stage act on the inner answer on the way back', async () => {
     const pipeline = new InferencePipeline([
-      stage('cost', async (next) => {
-        const answer = await next();
-        return { ...answer, content: `${answer.content} (priced)` };
+      stage('cost', async (context, next) => {
+        const answer = await next(context);
+        return { ...answer, cost: Money.ofMicroUsd(22n) };
       }),
       answering('provider', PROVIDER_ANSWER),
     ]);
 
     const answer = await pipeline.run(CONTEXT);
 
-    expect(answer.content).toBe('Hello from the provider (priced)');
+    expect(answer).toEqual({ ...PROVIDER_ANSWER, cost: Money.ofMicroUsd(22n) });
+  });
+
+  it('hands the next stage the new context a stage passes to next, leaving the received one intact', async () => {
+    const received: InferenceContext[] = [];
+    const pipeline = new InferencePipeline([
+      stage('router', (context, next) => {
+        received.push(context);
+        return next({ ...context, requestId: 'req-rewritten' });
+      }),
+      stage('provider', (context) => {
+        received.push(context);
+        return Promise.resolve(PROVIDER_ANSWER);
+      }),
+    ]);
+
+    await pipeline.run(CONTEXT);
+
+    expect(received.map((context) => context.requestId)).toEqual(['req-1', 'req-rewritten']);
+    expect(received[0]).toBe(CONTEXT);
+    expect(CONTEXT.requestId).toBe('req-1');
   });
 
   it('lets an error thrown by an inner stage rise through the outer stages', async () => {
@@ -108,6 +140,20 @@ describe('InferencePipeline', () => {
 
   it('fails as misassembled when the last stage calls next', async () => {
     const pipeline = new InferencePipeline([recordingPassThrough('first', [])]);
+
+    await expect(pipeline.run(CONTEXT)).rejects.toThrow(PipelineAssemblyError);
+  });
+
+  it('fails as misassembled when the provider stage runs without a router choosing a target', async () => {
+    const answeringProvider: LlmProvider = {
+      chat: () => Promise.resolve(PROVIDER_ANSWER.completion),
+      embed: () => Promise.reject(new Error('not called')),
+    };
+    const everyProviderConfigured: ProviderRegistry = {
+      isConfigured: () => true,
+      get: () => answeringProvider,
+    };
+    const pipeline = new InferencePipeline([new ProviderStage(everyProviderConfigured)]);
 
     await expect(pipeline.run(CONTEXT)).rejects.toThrow(PipelineAssemblyError);
   });

@@ -12,10 +12,11 @@ import {
 } from './graceful-shutdown';
 import { HealthController } from './health.controller';
 import { LoggingModule } from './logging.module';
-import { ModelsController } from './models.controller';
 import { AdminModule } from './modules/admin/admin.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { InferenceModule } from './modules/inference/inference.module';
+import { PricingModule } from './modules/pricing/pricing.module';
+import { RoutingModule } from './modules/routing/routing.module';
 import { TenantsModule } from './modules/tenants/tenants.module';
 import type { Clock } from './shared/domain/clock';
 import { SystemClock } from './shared/infrastructure/system-clock';
@@ -29,7 +30,7 @@ export interface AppOptions {
 }
 
 @Module({
-  controllers: [HealthController, ModelsController],
+  controllers: [HealthController],
 })
 export class AppModule {
   static register(
@@ -50,8 +51,10 @@ export class AppModule {
         RedisModule,
         AdminModule,
         TenantsModule,
+        RoutingModule,
         AuthModule.register(clock),
         InferenceModule.register(clock),
+        PricingModule.register(clock),
         ...additionalModules,
       ],
       providers: [

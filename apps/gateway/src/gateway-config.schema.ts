@@ -30,6 +30,7 @@ const MAX_API_KEY_LAST_USED_THROTTLE_SECONDS = 3_600;
 const MIN_ADMIN_API_KEY_LENGTH = 32;
 const WITHOUT_WHITESPACE = /^\S+$/;
 const HTTP_URL_PROTOCOL = /^https?$/;
+const DEFAULT_OPENAI_BASE_URL = 'https://api.openai.com/v1';
 const DEFAULT_PROVIDER_TIMEOUT_MS = 30_000;
 const MIN_PROVIDER_TIMEOUT_MS = 100;
 const MAX_PROVIDER_TIMEOUT_MS = 300_000;
@@ -38,8 +39,22 @@ const BYTES_PER_MIB = 1024 * BYTES_PER_KIB;
 const DEFAULT_CHAT_BODY_LIMIT_BYTES = BYTES_PER_MIB;
 const MIN_CHAT_BODY_LIMIT_BYTES = BYTES_PER_KIB;
 const MAX_CHAT_BODY_LIMIT_BYTES = 16 * BYTES_PER_MIB;
+const DEFAULT_CATALOG_CACHE_TTL_SECONDS = 30;
+const MAX_CATALOG_CACHE_TTL_SECONDS = 300;
 
 const booleanFlag = z.enum(['true', 'false']).transform((flag) => BOOLEAN_FLAGS[flag]);
+const httpUrl = z.url({ protocol: HTTP_URL_PROTOCOL });
+const providerApiKey = z.string().regex(WITHOUT_WHITESPACE, {
+  message: 'must be non-empty and without whitespace',
+});
+
+function emptyAsUnset(value: unknown): unknown {
+  return value === '' ? undefined : value;
+}
+
+function unsetWhenEmpty<TSchema extends z.ZodType>(schema: TSchema) {
+  return z.preprocess(emptyAsUnset, schema.optional());
+}
 
 export const gatewayConfigSchema = z
   .object({
@@ -75,18 +90,42 @@ export const gatewayConfigSchema = z
       .refine((key) => !key.startsWith(API_KEY_PREFIX), {
         message: `must not be a tenant API key (${API_KEY_PREFIX} prefix)`,
       }),
-    PROVIDER_BASE_URL: z.url({ protocol: HTTP_URL_PROTOCOL }),
-    PROVIDER_API_KEY: z.string().regex(WITHOUT_WHITESPACE, {
-      message: 'must be non-empty and without whitespace',
-    }),
+    MOCK_PROVIDER_BASE_URL: unsetWhenEmpty(httpUrl),
+    MOCK_PROVIDER_API_KEY: unsetWhenEmpty(providerApiKey),
+    OPENAI_API_KEY: unsetWhenEmpty(providerApiKey),
+    OPENAI_BASE_URL: z.preprocess(emptyAsUnset, httpUrl.default(DEFAULT_OPENAI_BASE_URL)),
     PROVIDER_TIMEOUT_MS: integerFromEnv(
       z.number().min(MIN_PROVIDER_TIMEOUT_MS).max(MAX_PROVIDER_TIMEOUT_MS),
     ).default(DEFAULT_PROVIDER_TIMEOUT_MS),
     CHAT_BODY_LIMIT_BYTES: integerFromEnv(
       z.number().min(MIN_CHAT_BODY_LIMIT_BYTES).max(MAX_CHAT_BODY_LIMIT_BYTES),
     ).default(DEFAULT_CHAT_BODY_LIMIT_BYTES),
+    CATALOG_CACHE_TTL_SECONDS: integerFromEnv(
+      z.number().positive().max(MAX_CATALOG_CACHE_TTL_SECONDS),
+    ).default(DEFAULT_CATALOG_CACHE_TTL_SECONDS),
   })
   .refine((config) => !(config.NODE_ENV === 'production' && config.LOG_PRETTY), {
     path: ['LOG_PRETTY'],
     message: 'pretty logs are not allowed in production',
-  });
+  })
+  .refine(
+    (config) =>
+      config.MOCK_PROVIDER_BASE_URL === undefined || config.MOCK_PROVIDER_API_KEY !== undefined,
+    { path: ['MOCK_PROVIDER_API_KEY'], message: 'is required when MOCK_PROVIDER_BASE_URL is set' },
+  )
+  .refine(
+    (config) =>
+      config.MOCK_PROVIDER_API_KEY === undefined || config.MOCK_PROVIDER_BASE_URL !== undefined,
+    { path: ['MOCK_PROVIDER_BASE_URL'], message: 'is required when MOCK_PROVIDER_API_KEY is set' },
+  )
+  .refine(
+    (config) =>
+      config.MOCK_PROVIDER_BASE_URL !== undefined ||
+      config.MOCK_PROVIDER_API_KEY !== undefined ||
+      config.OPENAI_API_KEY !== undefined,
+    {
+      path: ['MOCK_PROVIDER_BASE_URL'],
+      message:
+        'no provider is configured: set MOCK_PROVIDER_BASE_URL and MOCK_PROVIDER_API_KEY, or OPENAI_API_KEY',
+    },
+  );

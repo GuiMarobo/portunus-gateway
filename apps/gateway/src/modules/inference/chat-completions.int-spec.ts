@@ -7,18 +7,24 @@ import { createApp } from '../../app.factory';
 import { FixedClock } from '../../testing/fixed-clock';
 import { MemoryLogDestination } from '../../testing/memory-log-destination';
 import { mockProviderBaseUrl } from '../../testing/mock-provider';
+import { SettableClock } from '../../testing/settable-clock';
 import { TEST_ADMIN_API_KEY, UNREACHABLE_PROVIDER_BASE_URL } from '../../testing/test-environment';
 import {
   startTestInfrastructure,
   type TestInfrastructure,
 } from '../../testing/test-infrastructure';
-import { LLM_PROVIDER, type LlmProvider } from '../providers/domain/llm-provider';
+import { calculateCost } from '../pricing/domain/cost';
+import { findEffectivePrice } from '../pricing/domain/effective-price';
+import { PRICE_CATALOG, type PriceCatalog } from '../pricing/domain/price-catalog';
+import type { LlmProvider } from '../providers/domain/llm-provider';
+import { PROVIDER_REGISTRY, type ProviderRegistry } from '../providers/domain/provider-registry';
 
 const LOOPBACK = '127.0.0.1';
 const EPHEMERAL_PORT = 0;
 const NOW = new Date('2026-12-02T10:00:00.000Z');
 const NOW_UNIX_SECONDS = 1796205600;
 const MOCK_DEFAULT_COMPLETION_TOKENS = 16;
+const COMPLETION_TOKEN_LIMIT = 5;
 const COMPLETION_ID = /^chatcmpl-[0-9A-Za-z]{24}$/;
 const ADMIN_HEADERS = {
   authorization: `Bearer ${TEST_ADMIN_API_KEY}`,
@@ -36,12 +42,53 @@ const PROMPT_MARKER = 'PROMPT-MARKER-07c1';
 const LOW_BODY_LIMIT_BYTES = 2048;
 const MOCK_LATENCY_MS = 1000;
 const TWO_BYTE_CHARACTER = 'é';
+const GATEWAY_PROVIDER_HEADER = 'x-gateway-provider';
+const GATEWAY_COST_HEADER = 'x-gateway-cost-usd';
+const UNCONFIGURED_PROVIDER_ALIAS = 'openai-only';
+const NOT_AN_ALIAS = 'gpt-4o';
+const PRICED_ALIAS = 'rapido';
+const ALIAS_TARGET_MODELS: [alias: string, model: string][] = [
+  ['rapido', 'mock-small'],
+  ['inteligente', 'mock-large'],
+];
+const ONE_HOUR_LATER = new Date('2026-12-02T11:00:00.000Z');
+const MICRO_USD_DIGITS = 6;
+
+interface PricePerToken {
+  readonly inputMicroUsd: number;
+  readonly outputMicroUsd: number;
+}
+
+const ONE_AND_TWO_DOLLARS_PER_MILLION: PricePerToken = { inputMicroUsd: 1, outputMicroUsd: 2 };
+const THREE_AND_FIVE_DOLLARS_PER_MILLION: PricePerToken = { inputMicroUsd: 3, outputMicroUsd: 5 };
+const ALIAS_PRICES: [alias: string, model: string, price: PricePerToken][] = [
+  ['rapido', 'mock-small', ONE_AND_TWO_DOLLARS_PER_MILLION],
+  ['inteligente', 'mock-large', THREE_AND_FIVE_DOLLARS_PER_MILLION],
+];
+
+function microUsdByHand(usage: OpenAI.CompletionUsage | undefined, price: PricePerToken): number {
+  if (usage === undefined) {
+    throw new Error('the completion carries no usage');
+  }
+  return usage.prompt_tokens * price.inputMicroUsd + usage.completion_tokens * price.outputMicroUsd;
+}
+
+function belowOneDollarAsText(microUsd: number): string {
+  return `0.${String(microUsd).padStart(MICRO_USD_DIGITS, '0')}`;
+}
 
 const PROVIDER_ERROR = {
   message: 'The model provider failed to process your request.',
   type: 'api_error',
   param: null,
   code: 'provider_error',
+};
+
+const MODEL_NOT_FOUND = {
+  message: 'The model `gpt-4o` does not exist or you do not have access to it.',
+  type: INVALID_REQUEST_ERROR,
+  param: 'model',
+  code: 'model_not_found',
 };
 
 const PROVIDER_TIMEOUT = {
@@ -97,13 +144,23 @@ describe('POST /v1/chat/completions', () => {
 
   beforeAll(async () => {
     infrastructure = await startTestInfrastructure();
-    const environment = infrastructure.environment({ PROVIDER_BASE_URL: mockProviderBaseUrl() });
+    const environment = infrastructure.environment({
+      MOCK_PROVIDER_BASE_URL: mockProviderBaseUrl(),
+    });
     app = await createApp(environment, logs, {
       clock: new FixedClock(NOW),
     });
     await app.listen(EPHEMERAL_PORT, LOOPBACK);
     baseUrl = await app.getUrl();
     ({ tenantId, key: tenantKey } = await issueTenantKey());
+    await createMockAlias(MINIMAL_REQUEST.model, MINIMAL_REQUEST.model);
+    for (const [alias, model] of ALIAS_TARGET_MODELS) {
+      await createMockAlias(alias, model);
+    }
+    for (const [, model, price] of ALIAS_PRICES) {
+      await registerPrice(baseUrl, model, price);
+    }
+    await insertAliasTargetingUnconfiguredOpenAi();
   });
 
   afterAll(async () => {
@@ -118,6 +175,54 @@ describe('POST /v1/chat/completions', () => {
       body: JSON.stringify(body),
     });
     return (await response.json()) as { id: string; key: string };
+  }
+
+  async function createMockAlias(name: string, model: string): Promise<void> {
+    const response = await fetch(`${baseUrl}/admin/aliases`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ name, targets: [{ provider: 'mock', model }] }),
+    });
+    if (!response.ok) {
+      throw new Error(`could not create alias ${name}: ${String(response.status)}`);
+    }
+  }
+
+  async function registerPrice(
+    gatewayUrl: string,
+    model: string,
+    { inputMicroUsd, outputMicroUsd }: PricePerToken,
+  ): Promise<void> {
+    const response = await fetch(`${gatewayUrl}/admin/prices`, {
+      method: 'POST',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({
+        provider: 'mock',
+        model,
+        input_usd_per_1m: String(inputMicroUsd),
+        output_usd_per_1m: String(outputMicroUsd),
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(`could not price ${model}: ${String(response.status)}`);
+    }
+  }
+
+  async function insertAliasTargetingUnconfiguredOpenAi(): Promise<void> {
+    await infrastructure?.database.query(
+      `WITH alias AS (INSERT INTO model_aliases (name) VALUES ($1) RETURNING id)
+       INSERT INTO alias_targets (alias_id, position, provider_id, model)
+       SELECT alias.id, 0, providers.id, $2 FROM alias, providers WHERE providers.slug = 'openai'`,
+      [UNCONFIGURED_PROVIDER_ALIAS, 'gpt-4o-mini'],
+    );
+  }
+
+  function mockProvider(): LlmProvider {
+    const provider = app?.get<ProviderRegistry>(PROVIDER_REGISTRY, { strict: false }).get('mock');
+    if (provider === undefined) {
+      throw new Error('gateway app did not start');
+    }
+    return provider;
   }
 
   async function issueTenantKey(): Promise<{ tenantId: string; key: string }> {
@@ -160,6 +265,219 @@ describe('POST /v1/chat/completions', () => {
     expect(usage?.total_tokens).toBe((usage?.prompt_tokens ?? 0) + MOCK_DEFAULT_COMPLETION_TOKENS);
   });
 
+  it.each(ALIAS_TARGET_MODELS)(
+    'serves the alias %s with its target model %s and names the provider that answered',
+    async (alias, targetModel) => {
+      const { data: completion, response } = await sdk()
+        .chat.completions.create({ ...MINIMAL_REQUEST, model: alias })
+        .withResponse();
+
+      expect(completion.model).toBe(targetModel);
+      expect(response.headers.get(GATEWAY_PROVIDER_HEADER)).toBe('mock');
+    },
+  );
+
+  it.each(ALIAS_PRICES)(
+    'charges the alias %s (%s) at its own price: the cost header is its usage priced by hand',
+    async (alias, _model, price) => {
+      const { data: completion, response } = await sdk()
+        .chat.completions.create({ ...MINIMAL_REQUEST, model: alias })
+        .withResponse();
+
+      expect(response.headers.get(GATEWAY_COST_HEADER)).toBe(
+        belowOneDollarAsText(microUsdByHand(completion.usage, price)),
+      );
+    },
+  );
+
+  it('prices the calls after a new price starts with it, while the earlier call instant keeps its cost', async () => {
+    const clock = new SettableClock(NOW);
+    const pricedApp = await createApp(
+      environmentWith({ MOCK_PROVIDER_BASE_URL: mockProviderBaseUrl() }),
+      logs,
+      { clock },
+    );
+    try {
+      await pricedApp.listen(EPHEMERAL_PORT, LOOPBACK);
+      const pricedUrl = await pricedApp.getUrl();
+      const client = new OpenAI({ baseURL: `${pricedUrl}/v1`, apiKey: tenantKey, maxRetries: 0 });
+      const model = `mock-${randomUUID()}`;
+      await createMockAlias(model, model);
+      await registerPrice(pricedUrl, model, ONE_AND_TWO_DOLLARS_PER_MILLION);
+
+      const before = await client.chat.completions
+        .create({ ...MINIMAL_REQUEST, model })
+        .withResponse();
+      clock.set(ONE_HOUR_LATER);
+      await registerPrice(pricedUrl, model, THREE_AND_FIVE_DOLLARS_PER_MILLION);
+      const after = await client.chat.completions
+        .create({ ...MINIMAL_REQUEST, model })
+        .withResponse();
+
+      const costBefore = belowOneDollarAsText(
+        microUsdByHand(before.data.usage, ONE_AND_TWO_DOLLARS_PER_MILLION),
+      );
+      expect(before.response.headers.get(GATEWAY_COST_HEADER)).toBe(costBefore);
+      expect(after.response.headers.get(GATEWAY_COST_HEADER)).toBe(
+        belowOneDollarAsText(microUsdByHand(after.data.usage, THREE_AND_FIVE_DOLLARS_PER_MILLION)),
+      );
+      const history = await pricedApp
+        .get<PriceCatalog>(PRICE_CATALOG, { strict: false })
+        .historyOf('mock', model);
+      const priceAtTheEarlierCall = findEffectivePrice(history, NOW);
+      if (priceAtTheEarlierCall === undefined || before.data.usage === undefined) {
+        throw new Error('the earlier call has no price or no usage');
+      }
+      const recalculated = calculateCost(
+        {
+          inputTokens: before.data.usage.prompt_tokens,
+          outputTokens: before.data.usage.completion_tokens,
+        },
+        priceAtTheEarlierCall,
+      );
+      expect(history).toHaveLength(2);
+      expect(recalculated.toDollars()).toBe(costBefore);
+    } finally {
+      await pricedApp.close();
+    }
+  });
+
+  it('answers an alias without a price with 200 and no cost header, warning with the provider and model', async () => {
+    const requestId = `unpriced-${randomUUID()}`;
+
+    const { data: completion, response } = await sdk()
+      .chat.completions.create(MARKED_REQUEST, { headers: { 'x-request-id': requestId } })
+      .withResponse();
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get(GATEWAY_COST_HEADER)).toBeNull();
+    expect(entriesOf(requestId, WARN_LEVEL)).toMatchObject([
+      { msg: 'model price missing', provider: 'mock', model: MARKED_REQUEST.model },
+    ]);
+    expect(
+      entriesOf(requestId, INFO_LEVEL).find((entry) => entry.msg === 'inference completed'),
+    ).toMatchObject({ cost_micro_usd: null });
+    const allLines = await allLinesOf(requestId);
+    expect(allLines).not.toContain(PROMPT_MARKER);
+    expect(allLines).not.toContain(completion.choices[0]?.message.content);
+  });
+
+  it('serves the next call with the new target model right after the alias targets are replaced, even with the alias cached', async () => {
+    const alias = `alias-${randomUUID()}`;
+    await createMockAlias(alias, 'mock-small');
+    const beforeReplacing = await sdk().chat.completions.create({
+      ...MINIMAL_REQUEST,
+      model: alias,
+    });
+
+    const replaced = await fetch(`${baseUrl}/admin/aliases/${alias}/targets`, {
+      method: 'PUT',
+      headers: ADMIN_HEADERS,
+      body: JSON.stringify({ targets: [{ provider: 'mock', model: 'mock-large' }] }),
+    });
+    const completion = await sdk().chat.completions.create({ ...MINIMAL_REQUEST, model: alias });
+
+    expect(beforeReplacing.model).toBe('mock-small');
+    expect(replaced.status).toBe(200);
+    expect(completion.model).toBe('mock-large');
+  });
+
+  it('serves an alias right after it is created, even with its absence cached by an earlier call', async () => {
+    const alias = `alias-${randomUUID()}`;
+    const beforeCreating = await sdk()
+      .chat.completions.create({ ...MINIMAL_REQUEST, model: alias })
+      .then(
+        () => undefined,
+        (rejection: unknown) => rejection,
+      );
+
+    await createMockAlias(alias, 'mock-small');
+    const completion = await sdk().chat.completions.create({ ...MINIMAL_REQUEST, model: alias });
+
+    expect(beforeCreating).toBeInstanceOf(OpenAI.NotFoundError);
+    expect(completion.model).toBe('mock-small');
+  });
+
+  it('answers the next call with model_not_found right after the alias is deleted, even with the alias cached', async () => {
+    const alias = `alias-${randomUUID()}`;
+    await createMockAlias(alias, 'mock-small');
+    await sdk().chat.completions.create({ ...MINIMAL_REQUEST, model: alias });
+
+    const deleted = await fetch(`${baseUrl}/admin/aliases/${alias}`, {
+      method: 'DELETE',
+      headers: { authorization: ADMIN_HEADERS.authorization },
+    });
+    const error = await sdk()
+      .chat.completions.create({ ...MINIMAL_REQUEST, model: alias })
+      .then(
+        () => undefined,
+        (rejection: unknown) => rejection,
+      );
+
+    expect(deleted.status).toBe(204);
+    expect(error).toBeInstanceOf(OpenAI.NotFoundError);
+    expect(error).toMatchObject({ status: 404, code: 'model_not_found', param: 'model' });
+  });
+
+  it('answers a model that is not an alias with an OpenAI NotFoundError, without calling the provider', async () => {
+    const providerChat = vi.spyOn(mockProvider(), 'chat');
+
+    try {
+      const error = await sdk()
+        .chat.completions.create({ ...MINIMAL_REQUEST, model: NOT_AN_ALIAS })
+        .then(
+          () => undefined,
+          (rejection: unknown) => rejection,
+        );
+
+      expect(error).toBeInstanceOf(OpenAI.NotFoundError);
+      expect(error).toMatchObject({
+        status: 404,
+        code: 'model_not_found',
+        param: 'model',
+        error: MODEL_NOT_FOUND,
+      });
+      expect(providerChat).not.toHaveBeenCalled();
+    } finally {
+      providerChat.mockRestore();
+    }
+  });
+
+  it('answers 502 provider_error and logs an error for an alias whose provider is not configured', async () => {
+    const requestId = `unconfigured-${randomUUID()}`;
+
+    const error = await sdk()
+      .chat.completions.create(
+        { ...MINIMAL_REQUEST, model: UNCONFIGURED_PROVIDER_ALIAS },
+        { headers: { 'x-request-id': requestId } },
+      )
+      .then(
+        () => undefined,
+        (rejection: unknown) => rejection,
+      );
+
+    expect(error).toBeInstanceOf(OpenAI.InternalServerError);
+    expect(error).toMatchObject({ status: 502, error: PROVIDER_ERROR });
+    expect(entriesOf(requestId, ERROR_LEVEL)).toMatchObject([
+      {
+        request_id: requestId,
+        tenant_id: tenantId,
+        code: 'provider_error',
+        cause: 'ProviderNotConfiguredError',
+      },
+    ]);
+  });
+
+  it('caps the answer at max_completion_tokens sent through the official SDK', async () => {
+    const completion = await sdk().chat.completions.create({
+      ...MINIMAL_REQUEST,
+      max_completion_tokens: COMPLETION_TOKEN_LIMIT,
+    });
+
+    expect(completion.choices[0]?.finish_reason).toBe('length');
+    expect(completion.usage?.completion_tokens).toBe(COMPLETION_TOKEN_LIMIT);
+  });
+
   function entriesOf(requestId: string, level: number): Record<string, unknown>[] {
     return logs
       .entries()
@@ -175,12 +493,15 @@ describe('POST /v1/chat/completions', () => {
     return logs.lines().join('\n');
   }
 
-  it('logs one completion line with the correlation ids and usage, but neither prompt nor answer', async () => {
+  it('logs one completion line with the correlation ids, the route and usage, but neither prompt nor answer', async () => {
     const requestId = `logged-${randomUUID()}`;
 
-    const completion = await sdk().chat.completions.create(MARKED_REQUEST, {
-      headers: { 'x-request-id': requestId },
-    });
+    const completion = await sdk().chat.completions.create(
+      { ...MARKED_REQUEST, model: 'rapido' },
+      {
+        headers: { 'x-request-id': requestId },
+      },
+    );
 
     const completionEntries = entriesOf(requestId, INFO_LEVEL).filter(
       (entry) => entry.msg === 'inference completed',
@@ -189,12 +510,16 @@ describe('POST /v1/chat/completions', () => {
       expect.objectContaining({
         request_id: requestId,
         tenant_id: tenantId,
-        model: 'gpt-4o-mini',
+        operation: 'chat',
+        alias: 'rapido',
+        provider: 'mock',
+        model: 'mock-small',
         status: 200,
         duration_ms: expect.any(Number) as number,
         prompt_tokens: completion.usage?.prompt_tokens,
         completion_tokens: MOCK_DEFAULT_COMPLETION_TOKENS,
         provider_request_id: expect.stringMatching(MOCK_REQUEST_ID) as string,
+        cost_micro_usd: microUsdByHand(completion.usage, ONE_AND_TWO_DOLLARS_PER_MILLION),
       }),
     ]);
     expect(completionEntries[0]?.provider_request_id).not.toBe(requestId);
@@ -224,12 +549,8 @@ describe('POST /v1/chat/completions', () => {
 
   it('keeps the prompt out of the log when an unexpected error escapes the provider', async () => {
     const requestId = `unexpected-${randomUUID()}`;
-    const provider = app?.get<LlmProvider>(LLM_PROVIDER, { strict: false });
-    if (provider === undefined) {
-      throw new Error('gateway app did not start');
-    }
     const providerChat = vi
-      .spyOn(provider, 'chat')
+      .spyOn(mockProvider(), 'chat')
       .mockRejectedValueOnce(new Error('unexpected adapter failure'));
 
     try {
@@ -368,7 +689,7 @@ describe('POST /v1/chat/completions', () => {
       limitedApp = await createApp(
         environmentWith({
           CHAT_BODY_LIMIT_BYTES: String(LOW_BODY_LIMIT_BYTES),
-          PROVIDER_BASE_URL: mockProviderBaseUrl(`latency=${String(MOCK_LATENCY_MS)}`),
+          MOCK_PROVIDER_BASE_URL: mockProviderBaseUrl(`latency=${String(MOCK_LATENCY_MS)}`),
         }),
         logs,
       );
@@ -484,10 +805,10 @@ describe('POST /v1/chat/completions', () => {
       { failure_kind: 'timeout' },
     ],
   ])(
-    'answers %s with a generic OpenAI server error and logs it without the prompt',
+    'answers %s for a priced alias with a generic OpenAI server error, no cost header, and logs it without the prompt',
     async (_case, providerBaseUrl, overrides, status, expectedError, providerFailure) => {
       const failingApp = await createApp(
-        environmentWith({ PROVIDER_BASE_URL: providerBaseUrl(), ...overrides }),
+        environmentWith({ MOCK_PROVIDER_BASE_URL: providerBaseUrl(), ...overrides }),
         logs,
       );
       try {
@@ -500,7 +821,10 @@ describe('POST /v1/chat/completions', () => {
         const requestId = `failure-${randomUUID()}`;
 
         const error = await client.chat.completions
-          .create(MARKED_REQUEST, { headers: { 'x-request-id': requestId } })
+          .create(
+            { ...MARKED_REQUEST, model: PRICED_ALIAS },
+            { headers: { 'x-request-id': requestId } },
+          )
           .then(
             () => undefined,
             (rejection: unknown) => rejection,
@@ -508,6 +832,9 @@ describe('POST /v1/chat/completions', () => {
 
         expect(error).toBeInstanceOf(OpenAI.InternalServerError);
         expect(error).toMatchObject({ status, error: expectedError });
+        const errorHeaders =
+          error instanceof OpenAI.InternalServerError ? error.headers : undefined;
+        expect(errorHeaders?.get(GATEWAY_COST_HEADER)).toBeNull();
         expect(entriesOf(requestId, ERROR_LEVEL)).toMatchObject([
           { request_id: requestId, tenant_id: tenantId, code: expectedError.code },
         ]);
@@ -517,7 +844,7 @@ describe('POST /v1/chat/completions', () => {
             msg: 'provider call failed',
             request_id: requestId,
             tenant_id: tenantId,
-            model: 'gpt-4o-mini',
+            alias: PRICED_ALIAS,
             duration_ms: expect.any(Number) as number,
           },
         ]);
