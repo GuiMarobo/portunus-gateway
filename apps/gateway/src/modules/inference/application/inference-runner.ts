@@ -28,7 +28,7 @@ export class InferenceRunner {
     const startedAtMs = this.monotonicClock.nowMs();
     const answer = await this.runPipeline(context, startedAtMs);
     if (answer.operation === 'chat-stream') {
-      return { ...answer, events: this.observedEvents(answer, context.request.model, startedAtMs) };
+      return { ...answer, events: this.observedEvents(answer, context, startedAtMs) };
     }
     const { promptTokens, completionTokens } = tokenUsageOf(answer);
     this.observer.completed({
@@ -54,11 +54,8 @@ export class InferenceRunner {
       return await this.pipeline.run(context);
     } catch (error) {
       if (context.signal.aborted) {
-        this.observer.cancelled({
-          operation: context.request.operation,
-          alias: context.request.model,
-          durationMs: this.elapsedMsSince(startedAtMs),
-        });
+        const deliveredChunks = context.request.operation === 'chat-stream' ? 0 : undefined;
+        this.reportCancellation(context, startedAtMs, deliveredChunks);
         throw new InferenceCancelledError();
       }
       if (error instanceof ProviderError) {
@@ -70,14 +67,29 @@ export class InferenceRunner {
     }
   }
 
+  private reportCancellation(
+    context: InferenceContext,
+    startedAtMs: number,
+    deliveredChunks: number | undefined,
+  ): void {
+    this.observer.cancelled({
+      operation: context.request.operation,
+      alias: context.request.model,
+      durationMs: this.elapsedMsSince(startedAtMs),
+      deliveredChunks,
+    });
+  }
+
   private async *observedEvents(
     answer: ChatStreamAnswer,
-    alias: string,
+    context: InferenceContext,
     startedAtMs: number,
   ): AsyncGenerator<ChatStreamEvent, void, undefined> {
+    const alias = context.request.model;
     let firstTokenAtMs: number | undefined;
     let end: ChatStreamEnd | undefined;
     let deliveredChunks = 0;
+    let settled = false;
     try {
       for await (const event of answer.events) {
         if (event.kind === 'content-delta') {
@@ -88,7 +100,13 @@ export class InferenceRunner {
         yield event;
         deliveredChunks += 1;
       }
+      settled = true;
     } catch (error) {
+      settled = true;
+      if (context.signal.aborted) {
+        this.reportCancellation(context, startedAtMs, deliveredChunks);
+        throw new InferenceCancelledError();
+      }
       if (error instanceof ProviderError) {
         this.observer.streamFailed({
           operation: answer.operation,
@@ -102,6 +120,10 @@ export class InferenceRunner {
         });
       }
       throw error;
+    } finally {
+      if (!settled && context.signal.aborted) {
+        this.reportCancellation(context, startedAtMs, deliveredChunks);
+      }
     }
     if (end === undefined) {
       throw new PipelineAssemblyError('the stream ended without its terminal event');

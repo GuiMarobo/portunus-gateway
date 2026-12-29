@@ -45,6 +45,7 @@ const SLOW_CHUNKS_SCENARIO = 'chunk-delay=5000';
 const STEADY_CHUNKS_SCENARIO = 'chunk-delay=100';
 const SHORT_STREAM_IDLE_TIMEOUT_MS = '600';
 const SDK_ABORT_AFTER_MS = 500;
+const SDK_ABORT_AFTER_DELTAS = 2;
 const USAGE_OMITTED_SCENARIO = 'usage=omit';
 const STREAM_CUT_AFTER_CHUNKS = 3;
 const STREAM_CUT_SCENARIO = `error=stream-cut;cut-after=${String(STREAM_CUT_AFTER_CHUNKS)}`;
@@ -1144,44 +1145,92 @@ describe('POST /v1/chat/completions', () => {
     });
   });
 
-  it('aborts the provider call and logs a cancellation without errors when the SDK aborts a synchronous chat', async () => {
-    const requestId = `cancelled-${randomUUID()}`;
-    await withGateway(mockProviderBaseUrl(SLOW_SCENARIO), async (client) => {
-      const error = await client.chat.completions
-        .create(
-          { ...MARKED_REQUEST, model: PRICED_ALIAS },
-          {
-            headers: { 'x-request-id': requestId },
-            signal: AbortSignal.timeout(SDK_ABORT_AFTER_MS),
-          },
-        )
-        .then(
-          () => undefined,
-          (rejection: unknown) => rejection,
-        );
-
-      expect(error).toBeInstanceOf(OpenAI.APIUserAbortError);
-      expect(
-        await waitForMockProviderLogEntry(
-          (line) => line.includes(requestId) && line.includes(MOCK_CLIENT_CLOSED_MESSAGE),
-        ),
-      ).toMatchObject({ client_request_id: requestId });
-      await logs.waitForLine(
-        (line) => line.includes(requestId) && line.includes('"msg":"inference cancelled"'),
-      );
-    });
-
+  async function cancellationLogsOf(requestId: string): Promise<Record<string, unknown>[]> {
+    expect(
+      await waitForMockProviderLogEntry(
+        (line) => line.includes(requestId) && line.includes(MOCK_CLIENT_CLOSED_MESSAGE),
+      ),
+    ).toMatchObject({ client_request_id: requestId });
+    await logs.waitForLine(
+      (line) => line.includes(requestId) && line.includes('"msg":"inference cancelled"'),
+    );
     const entries = logs.entries().filter((entry) => entry.request_id === requestId);
-    expect(entries.filter((entry) => entry.msg === 'inference cancelled')).toEqual([
-      expect.objectContaining({
-        level: INFO_LEVEL,
-        operation: 'chat',
-        alias: PRICED_ALIAS,
-        duration_ms: expect.any(Number) as number,
-      }),
-    ]);
     expect(entries.filter((entry) => Number(entry.level) > INFO_LEVEL)).toEqual([]);
     expect(logs.lines().join('\n')).not.toContain(PROMPT_MARKER);
+    return entries.filter((entry) => entry.msg === 'inference cancelled');
+  }
+
+  it.each<[string, string, boolean, object]>([
+    ['a synchronous chat', SLOW_SCENARIO, false, { operation: 'chat' }],
+    [
+      'a stream before its first event',
+      SLOW_FIRST_CHUNK_SCENARIO,
+      true,
+      { operation: 'chat-stream', delivered_chunks: 0 },
+    ],
+  ])(
+    'aborts the provider call and logs a cancellation without errors when the SDK aborts %s',
+    async (_case, scenario, stream, cancellation) => {
+      const requestId = `cancelled-${randomUUID()}`;
+      await withGateway(mockProviderBaseUrl(scenario), async (client) => {
+        const error = await client.chat.completions
+          .create(
+            { ...MARKED_REQUEST, model: PRICED_ALIAS, stream },
+            {
+              headers: { 'x-request-id': requestId },
+              signal: AbortSignal.timeout(SDK_ABORT_AFTER_MS),
+            },
+          )
+          .then(
+            () => undefined,
+            (rejection: unknown) => rejection,
+          );
+
+        expect(error).toBeInstanceOf(OpenAI.APIUserAbortError);
+        expect(await cancellationLogsOf(requestId)).toEqual([
+          expect.objectContaining({
+            level: INFO_LEVEL,
+            alias: PRICED_ALIAS,
+            duration_ms: expect.any(Number) as number,
+            ...cancellation,
+          }),
+        ]);
+      });
+    },
+  );
+
+  it('closes the provider connection and logs a cancellation with the chunks delivered, without errors nor deltas, when the SDK aborts a stream in the middle', async () => {
+    const requestId = `stream-cancelled-${randomUUID()}`;
+    await withGateway(mockProviderBaseUrl(STEADY_CHUNKS_SCENARIO), async (client) => {
+      const sdkCall = new AbortController();
+      const stream = await client.chat.completions.create(
+        { ...MARKED_REQUEST, model: PRICED_ALIAS, stream: true },
+        { headers: { 'x-request-id': requestId }, signal: sdkCall.signal },
+      );
+      const deltas: string[] = [];
+
+      for await (const chunk of stream) {
+        const content = chunk.choices[0]?.delta.content ?? '';
+        if (content !== '') {
+          deltas.push(content);
+        }
+        if (deltas.length === SDK_ABORT_AFTER_DELTAS) {
+          sdkCall.abort();
+        }
+      }
+
+      expect(deltas).toHaveLength(SDK_ABORT_AFTER_DELTAS);
+      expect(await cancellationLogsOf(requestId)).toEqual([
+        expect.objectContaining({
+          level: INFO_LEVEL,
+          operation: 'chat-stream',
+          alias: PRICED_ALIAS,
+          duration_ms: expect.any(Number) as number,
+          delivered_chunks: SDK_ABORT_AFTER_DELTAS,
+        }),
+      ]);
+      expect(logs.lines().join('\n')).not.toContain(deltas.join(''));
+    });
   });
 
   it.each<

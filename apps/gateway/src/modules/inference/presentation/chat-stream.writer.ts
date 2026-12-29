@@ -13,6 +13,7 @@ const EVENT_STREAM_HEADERS = {
 } as const;
 
 export interface EventStreamResponse extends EventEmitter {
+  readonly destroyed: boolean;
   writeHead(status: number, headers: OutgoingHttpHeaders): unknown;
   write(event: string): boolean;
   end(): unknown;
@@ -49,13 +50,28 @@ async function writeToTheEnd(
 ): Promise<void> {
   try {
     for await (const event of events) {
-      if (!response.write(event)) {
-        await once(response, 'drain');
+      if (!response.write(event) && !(await drainedBeforeClosing(response))) {
+        return;
       }
     }
     response.end();
   } catch (error) {
     response.destroy();
     throw error;
+  }
+}
+
+async function drainedBeforeClosing(response: EventStreamResponse): Promise<boolean> {
+  if (response.destroyed) {
+    return false;
+  }
+  const waiting = new AbortController();
+  try {
+    return await Promise.race([
+      once(response, 'drain', { signal: waiting.signal }).then(() => true),
+      once(response, 'close', { signal: waiting.signal }).then(() => false),
+    ]);
+  } finally {
+    waiting.abort();
   }
 }

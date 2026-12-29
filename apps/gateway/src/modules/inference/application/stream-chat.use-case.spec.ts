@@ -17,8 +17,10 @@ import { ProviderError } from '../../providers/domain/provider.error';
 import type { AliasCatalog } from '../../routing/domain/alias-catalog';
 import type { ChatRequest } from '../domain/chat-request';
 import type { ChatStreamEvent } from '../domain/chat-stream';
+import { InferenceCancelledError } from '../domain/inference-cancelled.error';
 import type { InferenceInput } from '../domain/inference-context';
 import type {
+  CancelledInference,
   CompletedInference,
   FailedStream,
   InferenceObserver,
@@ -61,13 +63,24 @@ const HELLO_WITH_USAGE: readonly ProviderStreamEvent[] = [
 
 const MID_STREAM_FAILURE = new ProviderNetworkError();
 
-type ScriptedStreamEvent = ProviderStreamEvent | ProviderError;
+const UNTIL_THE_CALLER_ABORTS = Symbol('until the caller aborts');
+
+type ScriptedStreamEvent = ProviderStreamEvent | ProviderError | typeof UNTIL_THE_CALLER_ABORTS;
 
 const HELLO_CUT_AFTER_TWO_DELTAS: readonly ScriptedStreamEvent[] = [
   { kind: 'content-delta', content: '' },
   { kind: 'content-delta', content: 'Hel' },
   { kind: 'content-delta', content: 'lo!' },
   MID_STREAM_FAILURE,
+];
+
+const HELLO_THEN_WAITING_FOR_THE_CALLER: readonly ScriptedStreamEvent[] = [
+  { kind: 'content-delta', content: '' },
+  { kind: 'content-delta', content: 'Hel' },
+  { kind: 'content-delta', content: 'lo!' },
+  UNTIL_THE_CALLER_ABORTS,
+  { kind: 'finish', finishReason: 'stop' },
+  { kind: 'usage', usage: { promptTokens: 12, completionTokens: 5 } },
 ];
 
 interface ReceivedCall {
@@ -99,7 +112,7 @@ class FakeStreamingProvider implements LlmProvider {
     return Promise.resolve({
       model: 'gpt-4o-2024-08-06',
       providerRequestId: 'provider-req-1',
-      events: inSequence(this.events, this.pacing),
+      events: inSequence(this.events, context.signal, this.pacing),
     });
   }
 
@@ -110,6 +123,7 @@ class FakeStreamingProvider implements LlmProvider {
 
 async function* inSequence(
   items: readonly ScriptedStreamEvent[],
+  signal: AbortSignal,
   pacing: Pacing | undefined,
 ): AsyncGenerator<ProviderStreamEvent, void, undefined> {
   for (const [index, item] of items.entries()) {
@@ -117,8 +131,25 @@ async function* inSequence(
     if (item instanceof ProviderError) {
       throw item;
     }
+    if (item === UNTIL_THE_CALLER_ABORTS) {
+      await abortOf(signal);
+      continue;
+    }
     yield await Promise.resolve(item);
   }
+}
+
+function abortOf(signal: AbortSignal): Promise<never> {
+  return new Promise((_resolve, reject) => {
+    const rejectAsAborted = (): void => {
+      reject(new DOMException('This operation was aborted', 'AbortError'));
+    };
+    if (signal.aborted) {
+      rejectAsAborted();
+      return;
+    }
+    signal.addEventListener('abort', rejectAsAborted, { once: true });
+  });
 }
 
 class RecordingObserver implements InferenceObserver {
@@ -126,6 +157,7 @@ class RecordingObserver implements InferenceObserver {
   readonly completions: CompletedInference[] = [];
   readonly streamsWithoutUsage: UnpricedModel[] = [];
   readonly failedStreams: FailedStream[] = [];
+  readonly cancellations: CancelledInference[] = [];
 
   completed(inference: CompletedInference): void {
     this.reports.push('completed');
@@ -141,8 +173,9 @@ class RecordingObserver implements InferenceObserver {
     this.failedStreams.push(failure);
   }
 
-  cancelled(): void {
+  cancelled(cancellation: CancelledInference): void {
     this.reports.push('cancelled');
+    this.cancellations.push(cancellation);
   }
 
   priceMissing(): void {
@@ -371,6 +404,55 @@ describe('StreamChatUseCase', () => {
 
     expect(observer.reports).toEqual([]);
   });
+
+  type StreamReader = AsyncIterator<ChatStreamEvent>;
+
+  it.each<[string, (reader: StreamReader) => Promise<unknown>, unknown, number]>([
+    [
+      'while the provider is still generating',
+      (reader) =>
+        reader.next().then(
+          () => undefined,
+          (rejection: unknown) => rejection,
+        ),
+      expect.any(InferenceCancelledError),
+      2,
+    ],
+    [
+      'and the reader leaves the stream',
+      async (reader) => reader.return?.(),
+      { done: true, value: undefined },
+      1,
+    ],
+  ])(
+    'reports a cancellation with the chunks delivered, and neither a completion, a stream failure nor a missing price, when the caller aborts %s',
+    async (_case, leave, outcome, deliveredChunks) => {
+      const clock = new SettableMonotonicClock();
+      const caller = new AbortController();
+      const observer = new RecordingObserver();
+      const provider = new FakeStreamingProvider(HELLO_THEN_WAITING_FOR_THE_CALLER, {
+        clock,
+        openingMs: 40,
+        msBeforeEachEvent: [10, 50, 30],
+      });
+      const stream = await streamChat(provider, { observer, monotonicClock: clock }).execute({
+        ...INPUT,
+        signal: caller.signal,
+      });
+      const reader = stream.events[Symbol.asyncIterator]();
+      await reader.next();
+      await reader.next();
+      clock.advanceMs(20);
+
+      caller.abort();
+
+      expect(await leave(reader)).toEqual(outcome);
+      expect(observer.reports).toEqual(['cancelled']);
+      expect(observer.cancellations).toEqual([
+        { operation: 'chat-stream', alias: 'inteligente', durationMs: 150, deliveredChunks },
+      ]);
+    },
+  );
 
   it('aborts the provider call when the stream is closed before its first event is read', async () => {
     const provider = new FakeStreamingProvider(HELLO_WITH_USAGE);

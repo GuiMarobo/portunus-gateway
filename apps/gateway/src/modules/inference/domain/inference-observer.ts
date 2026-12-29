@@ -52,6 +52,7 @@ export interface CancelledInference {
   readonly operation: InferenceOperation;
   readonly alias: string;
   readonly durationMs: number;
+  readonly deliveredChunks: number | undefined;
 }
 
 export interface UnpricedModel {

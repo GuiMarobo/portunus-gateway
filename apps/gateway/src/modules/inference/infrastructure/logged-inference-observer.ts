@@ -72,6 +72,9 @@ export class LoggedInferenceObserver implements InferenceObserver {
         operation: cancellation.operation,
         alias: cancellation.alias,
         duration_ms: cancellation.durationMs,
+        ...(cancellation.deliveredChunks === undefined
+          ? {}
+          : { delivered_chunks: cancellation.deliveredChunks }),
       },
       INFERENCE_CANCELLED_MESSAGE,
     );

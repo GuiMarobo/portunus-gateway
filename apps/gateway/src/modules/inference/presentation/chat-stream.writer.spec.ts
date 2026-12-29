@@ -16,8 +16,12 @@ const NO_USAGE: ChunkFormat = { includeUsage: false };
 class FakeSocketResponse extends EventEmitter implements EventStreamResponse {
   readonly written: string[] = [];
   state: 'open' | 'ended' | 'destroyed' = 'open';
+  destroyed = false;
 
-  constructor(private readonly acceptsMore: boolean) {
+  constructor(
+    private readonly acceptsMore: boolean,
+    private readonly closesOnWriteNumber?: number,
+  ) {
     super();
   }
 
@@ -27,7 +31,18 @@ class FakeSocketResponse extends EventEmitter implements EventStreamResponse {
 
   write(event: string): boolean {
     this.written.push(event);
+    if (this.written.length === this.closesOnWriteNumber) {
+      this.closeByClient();
+    }
     return this.acceptsMore;
+  }
+
+  closeByClient(): void {
+    if (this.destroyed) {
+      return;
+    }
+    this.destroyed = true;
+    this.emit('close');
   }
 
   end(): void {
@@ -46,6 +61,13 @@ class HeaderRejectingResponse extends FakeSocketResponse {
 }
 
 const HEADER_FAILURE = new Error('invalid header');
+
+async function finishedSoon(sending: Promise<void>): Promise<'finished' | 'still sending'> {
+  return Promise.race([
+    sending.then(() => 'finished' as const),
+    pendingWorkDone().then(() => 'still sending' as const),
+  ]);
+}
 
 class FakeReply implements HijackableReply {
   hijacked = false;
@@ -67,6 +89,7 @@ class FakeStream implements ChatStream {
     this.closed = true;
   };
   closed = false;
+  released = false;
   requestedEvents = 0;
 
   constructor(private readonly failure?: Error) {
@@ -74,13 +97,17 @@ class FakeStream implements ChatStream {
   }
 
   private async *deliver(): AsyncGenerator<ChatStreamEvent, void, undefined> {
-    this.requestedEvents += 1;
-    yield await Promise.resolve({ kind: 'content-delta', content: 'Hello' });
-    this.requestedEvents += 1;
-    if (this.failure !== undefined) {
-      throw this.failure;
+    try {
+      this.requestedEvents += 1;
+      yield await Promise.resolve({ kind: 'content-delta', content: 'Hello' });
+      this.requestedEvents += 1;
+      if (this.failure !== undefined) {
+        throw this.failure;
+      }
+      yield { kind: 'end', finishReason: 'stop', usage: undefined };
+    } finally {
+      this.released = true;
     }
-    yield { kind: 'end', finishReason: 'stop', usage: undefined };
   }
 }
 
@@ -107,6 +134,30 @@ describe('sendChatStream', () => {
     ]);
     expect(response.state).toBe('ended');
   });
+
+  it.each([
+    ['while the writer waits for it to drain', undefined],
+    ['inside the write it then refuses', 2],
+  ])(
+    'stops asking for events and releases them without writing anything else when the client closes the socket %s',
+    async (_case, closesOnWriteNumber) => {
+      const response = new FakeSocketResponse(false, closesOnWriteNumber);
+      const stream = new FakeStream();
+      const sending = sendChatStream(new FakeReply(response), REQUEST_ID, stream, NO_USAGE);
+      await pendingWorkDone();
+      response.emit('drain');
+      await pendingWorkDone();
+
+      response.closeByClient();
+
+      expect(await finishedSoon(sending)).toBe('finished');
+      expect(response.written).toHaveLength(2);
+      expect(response.state).toBe('open');
+      expect(stream.requestedEvents).toBe(1);
+      expect(stream.released).toBe(true);
+      expect(stream.closed).toBe(true);
+    },
+  );
 
   it('closes the stream and leaves the reply to the error filter when the headers cannot be written', async () => {
     const reply = new FakeReply(new HeaderRejectingResponse(true));
