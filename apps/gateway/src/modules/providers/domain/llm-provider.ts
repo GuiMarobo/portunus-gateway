@@ -23,6 +23,12 @@ export interface ProviderCompletion {
   readonly providerRequestId: string | undefined;
 }
 
+export interface ProviderChatStream {
+  readonly model: string;
+  readonly providerRequestId: string | undefined;
+  readonly events: AsyncIterable<ProviderStreamEvent>;
+}
+
 export type EmbeddingVector = readonly number[] | string;
 
 export interface ProviderEmbeddings {
@@ -40,5 +46,6 @@ export interface ProviderCallContext {
 
 export interface LlmProvider {
   chat(request: ChatRequest, context: ProviderCallContext): Promise<ProviderCompletion>;
+  chatStream(request: ChatRequest, context: ProviderCallContext): Promise<ProviderChatStream>;
   embed(request: EmbeddingsRequest, context: ProviderCallContext): Promise<ProviderEmbeddings>;
 }

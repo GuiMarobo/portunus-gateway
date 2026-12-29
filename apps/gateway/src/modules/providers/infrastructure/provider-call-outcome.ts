@@ -87,7 +87,7 @@ function successfulResponseOf(outcome: ProviderCallOutcome): ProviderResponse {
   }
 }
 
-function errorCodeOf(body: string): string | undefined {
+export function errorCodeOf(body: string): string | undefined {
   const parsed = errorBodySchema.safeParse(parseJson(body));
   return parsed.success ? parsed.data.error.code : undefined;
 }

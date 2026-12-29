@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type {
   LlmProvider,
   ProviderCallContext,
+  ProviderChatStream,
   ProviderCompletion,
   ProviderEmbeddings,
 } from '../../providers/domain/llm-provider';
@@ -77,6 +78,10 @@ class FakeProvider implements LlmProvider {
   chat(request: ChatRequest, context: ProviderCallContext): Promise<ProviderCompletion> {
     this.received.push({ request, context });
     return this.outcome();
+  }
+
+  chatStream(): Promise<ProviderChatStream> {
+    return Promise.reject(new Error('a synchronous chat request reached the stream method'));
   }
 
   embed(): Promise<ProviderEmbeddings> {

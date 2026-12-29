@@ -5,6 +5,7 @@ import { Money } from '../../pricing/domain/money';
 import type { PriceCatalog } from '../../pricing/domain/price-catalog';
 import type {
   LlmProvider,
+  ProviderChatStream,
   ProviderCompletion,
   ProviderEmbeddings,
 } from '../../providers/domain/llm-provider';
@@ -59,6 +60,10 @@ class FakeProvider implements LlmProvider {
 
   chat(): Promise<ProviderCompletion> {
     return Promise.reject(new Error('an embeddings request reached the chat method'));
+  }
+
+  chatStream(): Promise<ProviderChatStream> {
+    return Promise.reject(new Error('an embeddings request reached the stream method'));
   }
 
   embed(request: EmbeddingsRequest): Promise<ProviderEmbeddings> {

@@ -43,6 +43,25 @@ describe('provider registry', () => {
     expect(completion.providerRequestId).toMatch(PROVIDER_REQUEST_ID);
   });
 
+  it('streams a chat through the openai adapter', async () => {
+    const stream = await registry.get('openai').chatStream(
+      { model: 'gpt-4o-mini', messages: [{ role: 'user', content: 'Hello from the registry' }] },
+      {
+        tenantId: '0199a000-0000-7000-8000-000000000002',
+        requestId: 'registry-stream-request',
+        signal: new AbortController().signal,
+      },
+    );
+    const kinds: string[] = [];
+    for await (const { kind } of stream.events) {
+      kinds.push(kind);
+    }
+
+    expect(stream.model).toBe('gpt-4o-mini');
+    expect(stream.providerRequestId).toMatch(PROVIDER_REQUEST_ID);
+    expect(kinds.slice(-3)).toEqual(['content-delta', 'finish', 'usage']);
+  });
+
   it('refuses to hand out a provider this instance has no configuration for', () => {
     expect(() => registry.get('anthropic')).toThrow(ProviderNotConfiguredError);
   });

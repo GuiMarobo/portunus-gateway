@@ -147,6 +147,7 @@ describe('InferencePipeline', () => {
   it('fails as misassembled when the provider stage runs without a router choosing a target', async () => {
     const answeringProvider: LlmProvider = {
       chat: () => Promise.resolve(PROVIDER_ANSWER.completion),
+      chatStream: () => Promise.reject(new Error('not called')),
       embed: () => Promise.reject(new Error('not called')),
     };
     const everyProviderConfigured: ProviderRegistry = {

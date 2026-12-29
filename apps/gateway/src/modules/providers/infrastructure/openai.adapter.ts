@@ -6,14 +6,23 @@ import type {
 import type {
   LlmProvider,
   ProviderCallContext,
+  ProviderChatStream,
   ProviderCompletion,
   ProviderEmbeddings,
 } from '../domain/llm-provider';
-import { toOpenAiChatRequest } from './openai-chat-request';
+import { ProviderInvalidResponseError } from '../domain/provider-invalid-response.error';
+import { ProviderStatusError } from '../domain/provider-status.error';
+import { toOpenAiChatRequest, toOpenAiChatStreamRequest } from './openai-chat-request';
+import {
+  openAiStreamChunksFrom,
+  providerStreamEventsFrom,
+  throwStreamFailure,
+} from './openai-chat-stream';
 import { toOpenAiEmbeddingsRequest } from './openai-embeddings-request';
 import {
   completionFromOutcome,
   embeddingsFromOutcome,
+  errorCodeOf,
   FIRST_ERROR_STATUS,
   type ProviderCallOutcome,
 } from './provider-call-outcome';
@@ -22,6 +31,7 @@ const CHAT_COMPLETIONS_PATH = '/chat/completions';
 const EMBEDDINGS_PATH = '/embeddings';
 const REQUEST_ID_HEADER = 'x-request-id';
 const JSON_MEDIA_TYPE = 'application/json';
+const EVENT_STREAM_MEDIA_TYPE = 'text/event-stream';
 const MAX_ERROR_BODY_BYTES = 64 * 1024;
 const DEFAULT_ENCODING_FORMAT: EmbeddingEncodingFormat = 'float';
 
@@ -46,6 +56,40 @@ export class OpenAiAdapter implements LlmProvider {
     );
   }
 
+  async chatStream(
+    request: ChatRequest,
+    context: ProviderCallContext,
+  ): Promise<ProviderChatStream> {
+    const firstEventDeadline = new AbortController();
+    const timer = setTimeout(() => {
+      firstEventDeadline.abort();
+    }, this.options.timeoutMs);
+    const signals = { caller: context.signal, firstEventDeadline: firstEventDeadline.signal };
+    try {
+      const response = await this.post(
+        this.chatCompletionsUrl,
+        toOpenAiChatStreamRequest(request),
+        EVENT_STREAM_MEDIA_TYPE,
+        context.requestId,
+        AbortSignal.any([signals.caller, signals.firstEventDeadline]),
+      );
+      const chunks = openAiStreamChunksFrom(await eventStreamBodyOf(response));
+      const firstChunk = await chunks.next();
+      if (firstChunk.done === true) {
+        throw new ProviderInvalidResponseError();
+      }
+      return {
+        model: firstChunk.value.model,
+        providerRequestId: providerRequestIdOf(response),
+        events: providerStreamEventsFrom(firstChunk.value, chunks, signals),
+      };
+    } catch (error) {
+      throwStreamFailure(error, signals);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   async embed(
     request: EmbeddingsRequest,
     context: ProviderCallContext,
@@ -64,23 +108,18 @@ export class OpenAiAdapter implements LlmProvider {
   ): Promise<ProviderCallOutcome> {
     const timeout = AbortSignal.timeout(this.options.timeoutMs);
     try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${this.options.apiKey}`,
-          'content-type': JSON_MEDIA_TYPE,
-          accept: JSON_MEDIA_TYPE,
-          [REQUEST_ID_HEADER]: context.requestId,
-        },
-        body: JSON.stringify(body),
-        redirect: 'manual',
-        signal: AbortSignal.any([context.signal, timeout]),
-      });
+      const response = await this.post(
+        url,
+        body,
+        JSON_MEDIA_TYPE,
+        context.requestId,
+        AbortSignal.any([context.signal, timeout]),
+      );
       return {
         kind: 'response',
         status: response.status,
         body: await bodyOf(response),
-        providerRequestId: response.headers.get(REQUEST_ID_HEADER) ?? undefined,
+        providerRequestId: providerRequestIdOf(response),
       };
     } catch (error) {
       context.signal.throwIfAborted();
@@ -93,6 +132,50 @@ export class OpenAiAdapter implements LlmProvider {
       throw error;
     }
   }
+
+  private post(
+    url: string,
+    body: object,
+    accept: string,
+    requestId: string,
+    signal: AbortSignal,
+  ): Promise<Response> {
+    return fetch(url, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${this.options.apiKey}`,
+        'content-type': JSON_MEDIA_TYPE,
+        accept,
+        [REQUEST_ID_HEADER]: requestId,
+      },
+      body: JSON.stringify(body),
+      redirect: 'manual',
+      signal,
+    });
+  }
+}
+
+async function eventStreamBodyOf(response: Response): Promise<ReadableStream<Uint8Array>> {
+  if (response.status >= FIRST_ERROR_STATUS) {
+    throw new ProviderStatusError(
+      response.status,
+      errorCodeOf(await textUpTo(response, MAX_ERROR_BODY_BYTES)),
+    );
+  }
+  if (!response.ok || response.body === null || !isEventStream(response)) {
+    await response.body?.cancel();
+    throw new ProviderInvalidResponseError();
+  }
+  return response.body;
+}
+
+function isEventStream(response: Response): boolean {
+  const [mediaType] = (response.headers.get('content-type') ?? '').split(';');
+  return mediaType?.trim().toLowerCase() === EVENT_STREAM_MEDIA_TYPE;
+}
+
+function providerRequestIdOf(response: Response): string | undefined {
+  return response.headers.get(REQUEST_ID_HEADER) ?? undefined;
 }
 
 function bodyOf(response: Response): Promise<string> {
