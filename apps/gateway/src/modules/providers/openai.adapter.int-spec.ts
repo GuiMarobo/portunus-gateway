@@ -23,6 +23,7 @@ const PROVIDER_API_KEY = 'integration-test-provider-key';
 const GATEWAY_REQUEST_ID = 'gateway-request-0123';
 const DEFAULT_TIMEOUT_MS = 5_000;
 const SHORT_TIMEOUT_MS = 300;
+const TRICKLE_INTERVAL_MS = 50;
 const TIMEOUT_TOLERANCE_MS = 1_500;
 const CALLER_ABORT_AFTER_MS = 100;
 const MOCK_DEFAULT_COMPLETION_TOKENS = 16;
@@ -69,8 +70,12 @@ function sseEvent(data: object): string {
   return `data: ${JSON.stringify(data)}\n\n`;
 }
 
-function adapter(baseUrl: string, timeoutMs = DEFAULT_TIMEOUT_MS): OpenAiAdapter {
-  return new OpenAiAdapter({ baseUrl, apiKey: PROVIDER_API_KEY, timeoutMs });
+function adapter(
+  baseUrl: string,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+  streamIdleTimeoutMs = DEFAULT_TIMEOUT_MS,
+): OpenAiAdapter {
+  return new OpenAiAdapter({ baseUrl, apiKey: PROVIDER_API_KEY, timeoutMs, streamIdleTimeoutMs });
 }
 
 function callContext(signal = new AbortController().signal): ProviderCallContext {
@@ -397,6 +402,32 @@ describe('OpenAiAdapter', () => {
       const events = await eventsOf(stream.events);
 
       expect(events.at(-1)?.kind).toBe('usage');
+    });
+
+    it('times out a provider that keeps sending bytes of an event it never finishes, and closes the connection', async () => {
+      const { promise: connectionClosed, resolve: reportClosed } = promiseWithResolver();
+      const provider = await startTestProvider((response) => {
+        const trickle = setInterval(() => {
+          response.write('x');
+        }, TRICKLE_INTERVAL_MS);
+        response.once('close', () => {
+          clearInterval(trickle);
+          reportClosed();
+        });
+        response.writeHead(200, EVENT_STREAM_HEADERS);
+        response.write(`${sseEvent(contentChunk('one'))}data: `);
+      });
+      const stream = await adapter(
+        provider.baseUrl,
+        DEFAULT_TIMEOUT_MS,
+        SHORT_TIMEOUT_MS,
+      ).chatStream(MINIMAL_REQUEST, callContext());
+
+      const { events, error } = await eventsUntilFailure(stream.events);
+
+      expect(events).toEqual([{ kind: 'content-delta', content: 'one' }]);
+      expect(error).toStrictEqual(new ProviderTimeoutError());
+      await connectionClosed;
     });
 
     it('stops at the caller abort, even with deltas already received, and closes the connection', async () => {

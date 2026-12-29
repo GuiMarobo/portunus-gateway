@@ -26,6 +26,7 @@ import {
   FIRST_ERROR_STATUS,
   type ProviderCallOutcome,
 } from './provider-call-outcome';
+import { StreamDeadline } from './stream-deadline';
 
 const CHAT_COMPLETIONS_PATH = '/chat/completions';
 const EMBEDDINGS_PATH = '/embeddings';
@@ -39,6 +40,7 @@ export interface OpenAiAdapterOptions {
   readonly baseUrl: string;
   readonly apiKey: string;
   readonly timeoutMs: number;
+  readonly streamIdleTimeoutMs: number;
 }
 
 export class OpenAiAdapter implements LlmProvider {
@@ -60,33 +62,34 @@ export class OpenAiAdapter implements LlmProvider {
     request: ChatRequest,
     context: ProviderCallContext,
   ): Promise<ProviderChatStream> {
-    const firstEventDeadline = new AbortController();
-    const timer = setTimeout(() => {
-      firstEventDeadline.abort();
-    }, this.options.timeoutMs);
-    const signals = { caller: context.signal, firstEventDeadline: firstEventDeadline.signal };
+    const deadline = new StreamDeadline(
+      { firstEventMs: this.options.timeoutMs, idleMs: this.options.streamIdleTimeoutMs },
+      context.signal,
+    );
+    const sources = { caller: context.signal, deadline };
+    deadline.awaitFirstEvent();
     try {
       const response = await this.post(
         this.chatCompletionsUrl,
         toOpenAiChatStreamRequest(request),
         EVENT_STREAM_MEDIA_TYPE,
         context.requestId,
-        AbortSignal.any([signals.caller, signals.firstEventDeadline]),
+        AbortSignal.any([context.signal, deadline.signal]),
       );
       const chunks = openAiStreamChunksFrom(await eventStreamBodyOf(response));
       const firstChunk = await chunks.next();
       if (firstChunk.done === true) {
         throw new ProviderInvalidResponseError();
       }
+      deadline.eventReceived();
       return {
         model: firstChunk.value.model,
         providerRequestId: providerRequestIdOf(response),
-        events: providerStreamEventsFrom(firstChunk.value, chunks, signals),
+        events: providerStreamEventsFrom(firstChunk.value, chunks, sources),
       };
     } catch (error) {
-      throwStreamFailure(error, signals);
-    } finally {
-      clearTimeout(timer);
+      deadline.clear();
+      throwStreamFailure(error, sources);
     }
   }
 

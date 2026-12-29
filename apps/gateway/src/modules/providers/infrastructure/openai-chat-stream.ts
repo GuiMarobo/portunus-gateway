@@ -5,14 +5,15 @@ import { ProviderTimeoutError } from '../domain/provider-timeout.error';
 import { type OpenAiStreamData, openAiStreamDataFrom } from './openai-stream-data';
 import { type OpenAiStreamPhase, phaseAfter } from './openai-stream-phase';
 import { parseServerSentEvents, ServerSentEventTooLargeError } from './server-sent-events';
+import type { StreamDeadline } from './stream-deadline';
 
 export type OpenAiStreamChunk = Extract<OpenAiStreamData, { kind: 'chunk' }>;
 
 export type OpenAiStreamChunks = AsyncGenerator<OpenAiStreamChunk, void, undefined>;
 
-export interface StreamAbortSignals {
+export interface StreamAbortSources {
   readonly caller: AbortSignal;
-  readonly firstEventDeadline: AbortSignal;
+  readonly deadline: StreamDeadline;
 }
 
 export async function* openAiStreamChunksFrom(
@@ -36,23 +37,25 @@ export async function* openAiStreamChunksFrom(
 export async function* providerStreamEventsFrom(
   firstChunk: OpenAiStreamChunk,
   followingChunks: OpenAiStreamChunks,
-  signals: StreamAbortSignals,
+  sources: StreamAbortSources,
 ): AsyncGenerator<ProviderStreamEvent, void, undefined> {
   try {
-    yield* eventsUnlessAborted(firstChunk, signals.caller);
+    yield* eventsUnlessAborted(firstChunk, sources.caller);
     for await (const chunk of followingChunks) {
-      yield* eventsUnlessAborted(chunk, signals.caller);
+      sources.deadline.eventReceived();
+      yield* eventsUnlessAborted(chunk, sources.caller);
     }
   } catch (error) {
-    throwStreamFailure(error, signals);
+    throwStreamFailure(error, sources);
   } finally {
+    sources.deadline.clear();
     await followingChunks.return();
   }
 }
 
-export function throwStreamFailure(error: unknown, signals: StreamAbortSignals): never {
-  signals.caller.throwIfAborted();
-  if (signals.firstEventDeadline.aborted) {
+export function throwStreamFailure(error: unknown, sources: StreamAbortSources): never {
+  sources.caller.throwIfAborted();
+  if (sources.deadline.expired) {
     throw new ProviderTimeoutError();
   }
   if (error instanceof TypeError) {

@@ -42,6 +42,8 @@ const SHORT_PROVIDER_TIMEOUT_MS = '200';
 const SLOW_SCENARIO = 'latency=20000';
 const SLOW_FIRST_CHUNK_SCENARIO = 'ttfb=20000';
 const SLOW_CHUNKS_SCENARIO = 'chunk-delay=5000';
+const STEADY_CHUNKS_SCENARIO = 'chunk-delay=100';
+const SHORT_STREAM_IDLE_TIMEOUT_MS = '600';
 const SDK_ABORT_AFTER_MS = 500;
 const USAGE_OMITTED_SCENARIO = 'usage=omit';
 const STREAM_CUT_AFTER_CHUNKS = 3;
@@ -761,6 +763,78 @@ describe('POST /v1/chat/completions', () => {
       expect(allLines).not.toContain(PROMPT_MARKER);
       expect(allLines).not.toContain(text);
     });
+  });
+
+  it('delivers the first chunk and then an OpenAI APIError provider_timeout when the provider goes idle past the limit, closing the provider connection', async () => {
+    const requestId = `stream-idle-${randomUUID()}`;
+
+    await withGateway(
+      mockProviderBaseUrl(SLOW_CHUNKS_SCENARIO),
+      async (client) => {
+        const stream = await client.chat.completions.create(
+          { ...MARKED_REQUEST, model: PRICED_ALIAS, stream: true },
+          { headers: { 'x-request-id': requestId } },
+        );
+        const chunks: OpenAI.ChatCompletionChunk[] = [];
+
+        const error = await (async () => {
+          for await (const chunk of stream) {
+            chunks.push(chunk);
+          }
+        })().then(
+          () => undefined,
+          (rejection: unknown) => rejection,
+        );
+        await allLinesOf(requestId);
+
+        expect(error).toBeInstanceOf(OpenAI.APIError);
+        expect(error).toMatchObject({
+          code: 'provider_timeout',
+          message: PROVIDER_TIMEOUT.message,
+        });
+        expect(chunks.map((chunk) => chunk.choices[0]?.delta)).toEqual([
+          { role: 'assistant', content: '' },
+        ]);
+        expect(entriesOf(requestId, ERROR_LEVEL)).toEqual([
+          expect.objectContaining({
+            msg: 'inference stream failed',
+            failure_kind: 'timeout',
+            delivered_chunks: 0,
+          }),
+        ]);
+        expect(
+          await waitForMockProviderLogEntry(
+            (line) => line.includes(requestId) && line.includes(MOCK_CLIENT_CLOSED_MESSAGE),
+          ),
+        ).toMatchObject({ client_request_id: requestId });
+      },
+      { PROVIDER_STREAM_IDLE_TIMEOUT_MS: SHORT_STREAM_IDLE_TIMEOUT_MS },
+    );
+  });
+
+  it('serves a whole stream whose events keep coming within the idle limit, even when it outlasts the first-event timeout', async () => {
+    await withGateway(
+      mockProviderBaseUrl(STEADY_CHUNKS_SCENARIO),
+      async (client) => {
+        const startedAt = performance.now();
+        const stream = await client.chat.completions.create({
+          ...MINIMAL_REQUEST,
+          model: PRICED_ALIAS,
+          stream: true,
+        });
+        const chunks: OpenAI.ChatCompletionChunk[] = [];
+        for await (const chunk of stream) {
+          chunks.push(chunk);
+        }
+
+        expect(performance.now() - startedAt).toBeGreaterThan(Number(SHORT_STREAM_IDLE_TIMEOUT_MS));
+        expect(chunks.at(-1)?.choices).toEqual([{ index: 0, delta: {}, finish_reason: 'stop' }]);
+      },
+      {
+        PROVIDER_TIMEOUT_MS: SHORT_PROVIDER_TIMEOUT_MS,
+        PROVIDER_STREAM_IDLE_TIMEOUT_MS: SHORT_STREAM_IDLE_TIMEOUT_MS,
+      },
+    );
   });
 
   it('answers stream_options sent without stream: true with a BadRequestError pointing to stream_options', async () => {
