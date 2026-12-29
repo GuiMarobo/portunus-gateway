@@ -24,6 +24,9 @@ export class InferenceRunner {
     const context: InferenceContext = { ...input, acceptedAt: this.clock.now() };
     const startedAtMs = this.monotonicClock.nowMs();
     const answer = await this.runPipeline(context, startedAtMs);
+    if (answer.operation === 'chat-stream') {
+      return answer;
+    }
     const { promptTokens, completionTokens } = tokenUsageOf(answer);
     this.observer.completed({
       operation: answer.operation,

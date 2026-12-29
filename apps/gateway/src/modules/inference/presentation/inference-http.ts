@@ -5,7 +5,7 @@ import { ProviderError } from '../../providers/domain/provider.error';
 import { AliasNotFoundError } from '../../routing/domain/alias-not-found.error';
 import { toProviderFailureError } from './provider-failure.response';
 
-const GATEWAY_PROVIDER_HEADER = 'x-gateway-provider';
+export const GATEWAY_PROVIDER_HEADER = 'x-gateway-provider';
 const GATEWAY_COST_HEADER = 'x-gateway-cost-usd';
 
 export interface HeaderWriter {

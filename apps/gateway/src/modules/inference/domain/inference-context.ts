@@ -5,9 +5,12 @@ import type { EmbeddingsRequest } from './embeddings-request';
 
 export type ChatInferenceRequest = ChatRequest & { readonly operation: 'chat' };
 
+export type ChatStreamInferenceRequest = ChatRequest & { readonly operation: 'chat-stream' };
+
 export type EmbeddingsInferenceRequest = EmbeddingsRequest & { readonly operation: 'embeddings' };
 
-export type InferenceRequest = ChatInferenceRequest | EmbeddingsInferenceRequest;
+export type InferenceRequest =
+  ChatInferenceRequest | ChatStreamInferenceRequest | EmbeddingsInferenceRequest;
 
 export type InferenceOperation = InferenceRequest['operation'];
 

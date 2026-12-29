@@ -118,13 +118,7 @@ describe('chat completion request schema', () => {
   });
 
   it.each([
-    ['streaming is requested', true, 'unsupported_parameter'],
-    ['stream is not a boolean', 'true', null],
-  ])('rejects stream when %s', (_description, stream, code) => {
-    expectRejection(withField('stream', stream), 'stream', code);
-  });
-
-  it.each([
+    ['stream', 'true'],
     ['temperature', '1'],
     ['temperature', -0.0001],
     ['temperature', 2.0001],
@@ -153,6 +147,7 @@ describe('chat completion request schema', () => {
   });
 
   it.each([
+    ['stream', true],
     ['temperature', 0],
     ['temperature', 2],
     ['top_p', 0],

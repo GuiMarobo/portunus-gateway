@@ -17,6 +17,9 @@ export class CostStage implements InferenceStage {
 
   async handle(context: InferenceContext, next: NextStage): Promise<InferenceAnswer> {
     const answer = await next(context);
+    if (answer.operation === 'chat-stream') {
+      return answer;
+    }
     const { provider, model } = answer.target;
     const history = await this.historyOrUndefined(provider, model);
     if (history === undefined) {

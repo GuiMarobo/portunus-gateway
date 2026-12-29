@@ -4,10 +4,9 @@ import type { ChatCompletion } from '../domain/chat-completion';
 import type { ChatRequest } from '../domain/chat-request';
 import { generateCompletionId } from '../domain/completion-id';
 import type { InferenceInput } from '../domain/inference-context';
+import { unixSeconds } from '../domain/unix-seconds';
 import type { InferenceRunner } from './inference-runner';
 import { PipelineAssemblyError } from './pipeline-assembly.error';
-
-const MILLISECONDS_PER_SECOND = 1000;
 
 export class CompleteChatUseCase {
   constructor(
@@ -39,8 +38,4 @@ export class CompleteChatUseCase {
       cost,
     };
   }
-}
-
-function unixSeconds(instant: Date): number {
-  return Math.floor(instant.getTime() / MILLISECONDS_PER_SECOND);
 }

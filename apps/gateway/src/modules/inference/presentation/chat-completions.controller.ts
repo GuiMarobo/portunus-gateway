@@ -4,6 +4,9 @@ import { ZodValidationPipe } from '../../../zod-validation.pipe';
 import type { AuthenticatedTenant } from '../../auth/domain/authenticated-tenant';
 import { CurrentTenant } from '../../auth/presentation/current-tenant.decorator';
 import { CompleteChatUseCase } from '../application/complete-chat.use-case';
+import { StreamChatUseCase } from '../application/stream-chat.use-case';
+import type { ChatRequest } from '../domain/chat-request';
+import type { InferenceInput } from '../domain/inference-context';
 import { CancelledInferenceFilter } from './cancelled-inference.filter';
 import {
   type ChatCompletionRequest,
@@ -11,13 +14,17 @@ import {
   toChatRequest,
 } from './chat-completion.request';
 import { type ChatCompletionResponse, toChatCompletionResponse } from './chat-completion.response';
+import { type HijackableReply, sendChatStream } from './chat-stream.writer';
 import { ClientSignal } from './client-signal.decorator';
 import { type HeaderWriter, toInferenceHttpError, writeGatewayHeaders } from './inference-http';
 
 @UseFilters(CancelledInferenceFilter)
 @Controller('v1/chat/completions')
 export class ChatCompletionsController {
-  constructor(private readonly completeChat: CompleteChatUseCase) {}
+  constructor(
+    private readonly completeChat: CompleteChatUseCase,
+    private readonly streamChat: StreamChatUseCase,
+  ) {}
 
   @Post()
   @HttpCode(HttpStatus.OK)
@@ -26,19 +33,33 @@ export class ChatCompletionsController {
     @CurrentTenant() tenant: AuthenticatedTenant,
     @CurrentRequestId() requestId: string,
     @ClientSignal() signal: AbortSignal,
-    @Res({ passthrough: true }) reply: HeaderWriter,
-  ): Promise<ChatCompletionResponse> {
+    @Res({ passthrough: true }) reply: HeaderWriter & HijackableReply,
+  ): Promise<ChatCompletionResponse | undefined> {
+    const input = { tenant, requestId, request: toChatRequest(body), signal };
     try {
-      const completion = await this.completeChat.execute({
-        tenant,
-        requestId,
-        request: toChatRequest(body),
-        signal,
-      });
-      writeGatewayHeaders(reply, completion);
-      return toChatCompletionResponse(completion);
+      if (body.stream === true) {
+        await this.answerInStream(input, reply);
+        return undefined;
+      }
+      return await this.answerAtOnce(input, reply);
     } catch (error) {
       throw toInferenceHttpError(error, body.model);
     }
+  }
+
+  private async answerAtOnce(
+    input: InferenceInput<ChatRequest>,
+    reply: HeaderWriter,
+  ): Promise<ChatCompletionResponse> {
+    const completion = await this.completeChat.execute(input);
+    writeGatewayHeaders(reply, completion);
+    return toChatCompletionResponse(completion);
+  }
+
+  private async answerInStream(
+    input: InferenceInput<ChatRequest>,
+    reply: HijackableReply,
+  ): Promise<void> {
+    await sendChatStream(reply, input.requestId, await this.streamChat.execute(input));
   }
 }

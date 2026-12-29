@@ -4,6 +4,7 @@ import type { AliasTarget } from '../../routing/domain/model-alias';
 import type { InferenceAnswer } from '../domain/inference-answer';
 import type { InferenceContext, InferenceRequest } from '../domain/inference-context';
 import type { InferenceStage } from '../domain/inference-stage';
+import { chatStreamEventsFrom } from './chat-stream-events';
 import { PipelineAssemblyError } from './pipeline-assembly.error';
 
 export class ProviderStage implements InferenceStage {
@@ -37,6 +38,10 @@ async function callProvider(
         target,
         completion: await provider.chat({ ...request, model: target.model }, callContext),
       };
+    case 'chat-stream': {
+      const stream = await provider.chatStream({ ...request, model: target.model }, callContext);
+      return { operation: 'chat-stream', target, events: chatStreamEventsFrom(stream.events) };
+    }
     case 'embeddings':
       return {
         operation: 'embeddings',

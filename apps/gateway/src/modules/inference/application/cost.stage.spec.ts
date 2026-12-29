@@ -114,8 +114,11 @@ describe('CostStage', () => {
 
     const answer = await stage.handle(CONTEXT, answering);
 
-    expect(answer.cost?.microUsd).toBe(22n);
-    expect(answer).toMatchObject({ target: ANSWER.target, completion: ANSWER.completion });
+    expect(answer).toMatchObject({
+      target: ANSWER.target,
+      completion: ANSWER.completion,
+      cost: { microUsd: 22n },
+    });
   });
 
   it.each<[string, readonly ModelPrice[]]>([

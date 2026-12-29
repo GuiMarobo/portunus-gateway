@@ -11,14 +11,8 @@ const MIN_PENALTY = -2;
 const MAX_PENALTY = 2;
 const MIN_STOP_SEQUENCES = 1;
 const MAX_STOP_SEQUENCES = 4;
-const STREAMING_UNSUPPORTED_MESSAGE = 'Streaming is not supported yet. Set stream to false.';
 const BOTH_TOKEN_LIMITS_MESSAGE =
   'Send either max_tokens or max_completion_tokens, not both. Use max_completion_tokens.';
-
-const streamSchema = z.boolean().refine((stream) => !stream, {
-  message: STREAMING_UNSUPPORTED_MESSAGE,
-  params: withOpenAiCode('unsupported_parameter'),
-});
 
 const penaltySchema = z.number().min(MIN_PENALTY).max(MAX_PENALTY);
 
@@ -39,7 +33,7 @@ export const chatCompletionRequestSchema = z
   .strictObject({
     model: z.string().nonempty(),
     messages: z.array(messageSchema).nonempty(),
-    stream: streamSchema.nullish(),
+    stream: z.boolean().nullish(),
     temperature: z.number().min(MIN_TEMPERATURE).max(MAX_TEMPERATURE).nullish(),
     top_p: z.number().min(MIN_TOP_P).max(MAX_TOP_P).nullish(),
     max_tokens: outputTokenLimitSchema.nullish(),

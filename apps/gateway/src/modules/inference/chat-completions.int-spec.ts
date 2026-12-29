@@ -16,6 +16,7 @@ import {
 import { calculateCost } from '../pricing/domain/cost';
 import { findEffectivePrice } from '../pricing/domain/effective-price';
 import { PRICE_CATALOG, type PriceCatalog } from '../pricing/domain/price-catalog';
+import { StreamChatUseCase } from './application/stream-chat.use-case';
 import type { LlmProvider } from '../providers/domain/llm-provider';
 import { PROVIDER_REGISTRY, type ProviderRegistry } from '../providers/domain/provider-registry';
 
@@ -39,6 +40,8 @@ const MOCK_REQUEST_ID = /^req_/;
 const FINISHED_REQUEST_MESSAGES = ['"msg":"request completed"', '"msg":"request errored"'];
 const SHORT_PROVIDER_TIMEOUT_MS = '200';
 const SLOW_SCENARIO = 'latency=20000';
+const SLOW_FIRST_CHUNK_SCENARIO = 'ttfb=20000';
+const SLOW_CHUNKS_SCENARIO = 'chunk-delay=5000';
 const SDK_ABORT_AFTER_MS = 500;
 const MOCK_CLIENT_CLOSED_MESSAGE = 'client closed the connection before the response finished';
 const PROMPT_MARKER = 'PROMPT-MARKER-07c1';
@@ -243,10 +246,11 @@ describe('POST /v1/chat/completions', () => {
 
   async function withGateway(
     providerBaseUrl: string,
-    use: (client: OpenAI) => Promise<void>,
+    use: (client: OpenAI, gateway: NestFastifyApplication) => Promise<void>,
+    overrides: RawEnvironment = {},
   ): Promise<void> {
     const gateway = await createApp(
-      environmentWith({ MOCK_PROVIDER_BASE_URL: providerBaseUrl }),
+      environmentWith({ MOCK_PROVIDER_BASE_URL: providerBaseUrl, ...overrides }),
       logs,
     );
     try {
@@ -257,6 +261,7 @@ describe('POST /v1/chat/completions', () => {
           apiKey: tenantKey,
           maxRetries: 0,
         }),
+        gateway,
       );
     } finally {
       await gateway.close();
@@ -558,6 +563,134 @@ describe('POST /v1/chat/completions', () => {
     );
   });
 
+  it('streams to the official SDK the same text as the synchronous call, in chunks of one identified completion', async () => {
+    const requestId = `streamed-${randomUUID()}`;
+    const request = { ...MARKED_REQUEST, model: PRICED_ALIAS };
+    const synchronous = await sdk().chat.completions.create(request);
+
+    const { data: stream, response } = await sdk()
+      .chat.completions.create(
+        { ...request, stream: true },
+        { headers: { 'x-request-id': requestId } },
+      )
+      .withResponse();
+    const chunks: OpenAI.ChatCompletionChunk[] = [];
+    for await (const chunk of stream) {
+      chunks.push(chunk);
+    }
+
+    const text = chunks.map((chunk) => chunk.choices[0]?.delta.content ?? '').join('');
+    expect(text).toMatch(/\S/);
+    expect(text).toBe(synchronous.choices[0]?.message.content);
+    const [first] = chunks;
+    expect(first?.id).toMatch(COMPLETION_ID);
+    expect(chunks.length).toBeGreaterThan(3);
+    for (const chunk of chunks) {
+      expect(chunk).toMatchObject({
+        id: first?.id,
+        object: 'chat.completion.chunk',
+        created: NOW_UNIX_SECONDS,
+        model: 'mock-small',
+      });
+      expect(chunk).not.toHaveProperty('usage');
+    }
+    expect(first?.choices[0]?.delta).toEqual({ role: 'assistant', content: '' });
+    expect(chunks.at(-1)?.choices).toEqual([{ index: 0, delta: {}, finish_reason: 'stop' }]);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('text/event-stream; charset=utf-8');
+    expect(response.headers.get('cache-control')).toBe('no-cache');
+    expect(response.headers.get('x-accel-buffering')).toBe('no');
+    expect(response.headers.get('x-request-id')).toBe(requestId);
+    expect(response.headers.get(GATEWAY_PROVIDER_HEADER)).toBe('mock');
+    expect(response.headers.get(GATEWAY_COST_HEADER)).toBeNull();
+
+    const allLines = await allLinesOf(requestId);
+    expect(allLines).not.toContain(PROMPT_MARKER);
+    expect(allLines).not.toContain(text);
+    expect(allLines).not.toContain('chat.completion.chunk');
+  });
+
+  it.each<
+    [
+      string,
+      string | undefined,
+      object,
+      new (...args: never[]) => InstanceType<typeof OpenAI.APIError>,
+      object,
+    ]
+  >([
+    [
+      'an unknown alias',
+      undefined,
+      { model: NOT_AN_ALIAS },
+      OpenAI.NotFoundError,
+      { status: 404, error: MODEL_NOT_FOUND },
+    ],
+    [
+      'an invalid body',
+      undefined,
+      { temperature: 9 },
+      OpenAI.BadRequestError,
+      { status: 400, param: 'temperature' },
+    ],
+    [
+      'a provider 500',
+      'error=500',
+      {},
+      OpenAI.InternalServerError,
+      { status: 502, error: PROVIDER_ERROR },
+    ],
+    [
+      'a provider that starts later than the timeout',
+      SLOW_FIRST_CHUNK_SCENARIO,
+      {},
+      OpenAI.InternalServerError,
+      { status: 504, error: PROVIDER_TIMEOUT },
+    ],
+  ])(
+    'answers a streamed request that fails before the first byte with a JSON error on %s',
+    async (_case, scenario, fields, errorClass, expectedError) => {
+      await withGateway(
+        mockProviderBaseUrl(scenario),
+        async (client) => {
+          const error = await client.chat.completions
+            .create({ ...MINIMAL_REQUEST, model: PRICED_ALIAS, ...fields, stream: true })
+            .then(
+              () => undefined,
+              (rejection: unknown) => rejection,
+            );
+
+          expect(error).toBeInstanceOf(errorClass);
+          expect(error).toMatchObject(expectedError);
+          const { headers } = error as { headers: Headers };
+          expect(headers.get('content-type')).toContain('application/json');
+        },
+        { PROVIDER_TIMEOUT_MS: SHORT_PROVIDER_TIMEOUT_MS },
+      );
+    },
+  );
+
+  it('closes the provider connection when an open stream is closed before its first event is read', async () => {
+    const requestId = `unread-${randomUUID()}`;
+    await withGateway(mockProviderBaseUrl(SLOW_CHUNKS_SCENARIO), async (_client, gateway) => {
+      const stream = await gateway.get(StreamChatUseCase, { strict: false }).execute({
+        tenant: { tenantId, apiKeyId: randomUUID(), keyPrefix: 'ptn_01234567' },
+        requestId,
+        request: { ...MINIMAL_REQUEST, model: PRICED_ALIAS },
+        signal: new AbortController().signal,
+      });
+
+      stream.close();
+
+      expect(
+        await waitForMockProviderLogEntry(
+          (line) => line.includes(requestId) && line.includes(MOCK_CLIENT_CLOSED_MESSAGE),
+        ),
+      ).toMatchObject({ client_request_id: requestId });
+    });
+  });
+
   it('keeps the prompt out of the log when the request fails validation', async () => {
     const requestId = `invalid-${randomUUID()}`;
 
@@ -617,15 +750,6 @@ describe('POST /v1/chat/completions', () => {
         message: 'Unrecognized request argument supplied: logprobs',
         param: 'logprobs',
         code: 'unknown_parameter',
-      },
-    ],
-    [
-      'stream: true',
-      { ...MINIMAL_REQUEST, stream: true },
-      {
-        message: 'Streaming is not supported yet. Set stream to false.',
-        param: 'stream',
-        code: 'unsupported_parameter',
       },
     ],
   ])('rejects %s with an OpenAI BadRequestError', async (_case, body, expectedError) => {
