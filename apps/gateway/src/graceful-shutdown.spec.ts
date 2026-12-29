@@ -1,5 +1,6 @@
-import { Controller, Get, Module } from '@nestjs/common';
+import { Controller, Get, Module, Res } from '@nestjs/common';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import type { ServerResponse } from 'node:http';
 import type { Server } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createApp } from './app.factory';
@@ -29,12 +30,26 @@ class SlowRequestGate {
 
 let gate = new SlowRequestGate();
 
+interface HijackableReply {
+  readonly raw: ServerResponse;
+  hijack(): unknown;
+}
+
 @Controller('slow')
 class SlowController {
   @Get()
   async respond(): Promise<{ finished: true }> {
     await gate.pass();
     return { finished: true };
+  }
+
+  @Get('hijacked')
+  async respondOnRawSocket(@Res() reply: HijackableReply): Promise<void> {
+    reply.raw.writeHead(200);
+    reply.hijack();
+    reply.raw.write('first,');
+    await gate.pass();
+    reply.raw.end('last');
   }
 }
 
@@ -86,6 +101,23 @@ describe('graceful shutdown', () => {
     expect(await response.json()).toEqual({ finished: true });
     await closing;
     expect(logMessages()).toContain('Graceful shutdown completed');
+  });
+
+  it('closes the connection of a hijacked response that finishes while closing, without a forced exit', async () => {
+    let reportExit: (outcome: string) => void = () => undefined;
+    const forcedExit = new Promise<string>((resolve) => (reportExit = resolve));
+    const { app, slowUrl } = await listeningApp({ SHUTDOWN_TIMEOUT_MS: '1000' }, () => {
+      reportExit('forced exit');
+    });
+    const response = await fetch(`${slowUrl}/hijacked`);
+    await gate.entered;
+
+    const closing = app.close().then(() => 'closed');
+    await untilStopsListening(app.getHttpServer());
+    gate.open();
+
+    expect(await response.text()).toBe('first,last');
+    expect(await Promise.race([closing, forcedExit])).toBe('closed');
   });
 
   it('forces the process to exit with code 1 and warns when closing exceeds the deadline', async () => {
