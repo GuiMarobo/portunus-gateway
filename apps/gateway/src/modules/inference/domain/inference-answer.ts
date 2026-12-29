@@ -27,6 +27,7 @@ export interface EmbeddingsAnswer extends FinishedAnswer {
 
 export interface ChatStreamAnswer extends ServedAnswer {
   readonly operation: 'chat-stream';
+  readonly providerRequestId: string | undefined;
   readonly events: AsyncIterable<ChatStreamEvent>;
 }
 

@@ -65,6 +65,7 @@ export function registerChatCompletionsRoute(
         }
         const chunks = chatCompletionChunks(completion, {
           includeUsage: body.data.stream_options?.include_usage === true,
+          omitsUsageChunk: plan.omitsUsageChunk,
         });
         const { cutAfterContentChunks, ...pacing } = plan.stream;
         reply.hijack();

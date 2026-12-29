@@ -40,7 +40,12 @@ async function callProvider(
       };
     case 'chat-stream': {
       const stream = await provider.chatStream({ ...request, model: target.model }, callContext);
-      return { operation: 'chat-stream', target, events: chatStreamEventsFrom(stream.events) };
+      return {
+        operation: 'chat-stream',
+        target,
+        providerRequestId: stream.providerRequestId,
+        events: chatStreamEventsFrom(stream.events),
+      };
     }
     case 'embeddings':
       return {

@@ -43,6 +43,7 @@ const SLOW_SCENARIO = 'latency=20000';
 const SLOW_FIRST_CHUNK_SCENARIO = 'ttfb=20000';
 const SLOW_CHUNKS_SCENARIO = 'chunk-delay=5000';
 const SDK_ABORT_AFTER_MS = 500;
+const USAGE_OMITTED_SCENARIO = 'usage=omit';
 const MOCK_CLIENT_CLOSED_MESSAGE = 'client closed the connection before the response finished';
 const PROMPT_MARKER = 'PROMPT-MARKER-07c1';
 const LOW_BODY_LIMIT_BYTES = 2048;
@@ -514,6 +515,10 @@ describe('POST /v1/chat/completions', () => {
       .filter((entry) => entry.level === level && entry.request_id === requestId);
   }
 
+  function completionEntriesOf(requestId: string): Record<string, unknown>[] {
+    return entriesOf(requestId, INFO_LEVEL).filter((entry) => entry.msg === 'inference completed');
+  }
+
   async function allLinesOf(requestId: string): Promise<string> {
     await logs.waitForLine(
       (line) =>
@@ -545,6 +550,7 @@ describe('POST /v1/chat/completions', () => {
         provider: 'mock',
         model: 'mock-small',
         status: 200,
+        stream: false,
         duration_ms: expect.any(Number) as number,
         prompt_tokens: completion.usage?.prompt_tokens,
         completion_tokens: MOCK_DEFAULT_COMPLETION_TOKENS,
@@ -553,6 +559,7 @@ describe('POST /v1/chat/completions', () => {
       }),
     ]);
     expect(completionEntries[0]?.provider_request_id).not.toBe(requestId);
+    expect(completionEntries[0]).not.toHaveProperty('time_to_first_token_ms');
     const answer = completion.choices[0]?.message.content ?? '';
     expect(answer).toMatch(/\S/);
     const allLines = await allLinesOf(requestId);
@@ -634,6 +641,81 @@ describe('POST /v1/chat/completions', () => {
       expect(chunk.choices).toHaveLength(1);
       expect(chunk.usage).toBeNull();
     }
+  });
+
+  it('logs one streamed completion with the tokens and the integer micro-USD cost of the same synchronous call', async () => {
+    const synchronousId = `cost-synchronous-${randomUUID()}`;
+    const streamedId = `cost-streamed-${randomUUID()}`;
+    const request = { ...MINIMAL_REQUEST, model: PRICED_ALIAS };
+    const synchronous = await sdk().chat.completions.create(request, {
+      headers: { 'x-request-id': synchronousId },
+    });
+
+    const stream = await sdk().chat.completions.create(
+      { ...request, stream: true },
+      { headers: { 'x-request-id': streamedId } },
+    );
+    for await (const chunk of stream) {
+      expect(chunk.object).toBe('chat.completion.chunk');
+    }
+    await allLinesOf(streamedId);
+
+    const [synchronousEntry] = completionEntriesOf(synchronousId);
+    const streamedEntries = completionEntriesOf(streamedId);
+    expect(streamedEntries).toEqual([
+      expect.objectContaining({
+        operation: 'chat-stream',
+        alias: PRICED_ALIAS,
+        provider: 'mock',
+        model: 'mock-small',
+        status: 200,
+        stream: true,
+        duration_ms: expect.any(Number) as number,
+        time_to_first_token_ms: expect.any(Number) as number,
+        prompt_tokens: synchronous.usage?.prompt_tokens,
+        completion_tokens: synchronous.usage?.completion_tokens,
+        provider_request_id: expect.stringMatching(MOCK_REQUEST_ID) as string,
+        cost_micro_usd: microUsdByHand(synchronous.usage, ONE_AND_TWO_DOLLARS_PER_MILLION),
+      }),
+    ]);
+    expect(streamedEntries[0]?.cost_micro_usd).toBe(synchronousEntry?.cost_micro_usd);
+    expect(Number.isInteger(streamedEntries[0]?.cost_micro_usd)).toBe(true);
+    expect(streamedEntries[0]?.time_to_first_token_ms).toBeLessThanOrEqual(
+      streamedEntries[0]?.duration_ms as number,
+    );
+  });
+
+  it('serves the whole stream when the provider omits the usage, warning and logging unknown tokens and cost without prompt or deltas', async () => {
+    const requestId = `usage-omitted-${randomUUID()}`;
+
+    await withGateway(mockProviderBaseUrl(USAGE_OMITTED_SCENARIO), async (client) => {
+      const stream = await client.chat.completions.create(
+        {
+          ...MARKED_REQUEST,
+          model: PRICED_ALIAS,
+          stream: true,
+          stream_options: { include_usage: true },
+        },
+        { headers: { 'x-request-id': requestId } },
+      );
+      const chunks: OpenAI.ChatCompletionChunk[] = [];
+      for await (const chunk of stream) {
+        chunks.push(chunk);
+      }
+      const allLines = await allLinesOf(requestId);
+
+      const text = chunks.map((chunk) => chunk.choices[0]?.delta.content ?? '').join('');
+      expect(text).toMatch(/\S/);
+      expect(chunks.at(-1)?.choices).toEqual([{ index: 0, delta: {}, finish_reason: 'stop' }]);
+      expect(entriesOf(requestId, WARN_LEVEL)).toMatchObject([
+        { msg: 'stream usage missing', provider: 'mock', model: 'mock-small' },
+      ]);
+      expect(completionEntriesOf(requestId)).toMatchObject([
+        { stream: true, prompt_tokens: null, completion_tokens: null, cost_micro_usd: null },
+      ]);
+      expect(allLines).not.toContain(PROMPT_MARKER);
+      expect(allLines).not.toContain(text);
+    });
   });
 
   it('answers stream_options sent without stream: true with a BadRequestError pointing to stream_options', async () => {

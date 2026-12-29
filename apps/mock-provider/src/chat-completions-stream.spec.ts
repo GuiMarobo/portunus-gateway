@@ -268,6 +268,25 @@ describe('POST /v1/chat/completions with stream: true', () => {
       expect(chunks.slice(0, -1).every((chunk) => chunk.usage == null)).toBe(true);
     });
 
+    it('omits the usage chunk asked by include_usage when the scenario says usage=omit, keeping usage null on the choice chunks', async () => {
+      mock = await startMock();
+      const client = new OpenAI({
+        baseURL: `${mock.baseUrl}/v1`,
+        apiKey: 'test-key',
+        maxRetries: 0,
+        defaultHeaders: { 'x-mock-scenario': 'usage=omit' },
+      });
+
+      const chunks = await collectChunks(client, {
+        ...BASE_REQUEST,
+        stream: true,
+        stream_options: { include_usage: true },
+      });
+
+      expect(chunks.at(-1)?.choices[0]?.finish_reason).toBe('stop');
+      expect(chunks.map((chunk) => chunk.usage)).toEqual(chunks.map(() => null));
+    });
+
     it.each([
       ['stream_options is absent', {}],
       ['include_usage is false', { stream_options: { include_usage: false } }],

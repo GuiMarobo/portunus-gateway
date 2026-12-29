@@ -107,6 +107,10 @@ class RecordingObserver implements InferenceObserver {
   priceLookupFailed(): void {
     return;
   }
+
+  streamUsageMissing(): void {
+    return;
+  }
 }
 
 function dollars(amount: string): Money {
@@ -194,6 +198,7 @@ describe('CreateEmbeddingsUseCase', () => {
 
     expect(observer.completions).toEqual([
       {
+        stream: false,
         operation: 'embeddings',
         alias: 'vetores',
         provider: 'openai',

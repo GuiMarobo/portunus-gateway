@@ -53,6 +53,7 @@ export interface StreamPlan extends StreamPacing {
 export interface ScenarioPlan {
   readonly stream: StreamPlan;
   readonly completionTokens: number | undefined;
+  readonly omitsUsageChunk: boolean;
 }
 
 type StreamCutFailure = Extract<Failure, { readonly kind: 'stream-cut' }>;
@@ -126,6 +127,7 @@ function planFrom(
 ): ScenarioPlan {
   return {
     completionTokens: scenario.tokens,
+    omitsUsageChunk: scenario.usage === 'omit',
     stream: {
       ttfbMs: scenario.ttfb === undefined ? NO_DELAY_MS : pickDelayMs(scenario.ttfb, draw),
       chunkDelayMs: scenario.chunkDelayMs ?? NO_DELAY_MS,

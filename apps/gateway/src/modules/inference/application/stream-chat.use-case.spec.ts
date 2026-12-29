@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { MonotonicClock } from '../../../shared/domain/monotonic-clock';
 import { FixedClock } from '../../../testing/fixed-clock';
+import { SettableMonotonicClock } from '../../../testing/settable-monotonic-clock';
+import { Money } from '../../pricing/domain/money';
 import type { PriceCatalog } from '../../pricing/domain/price-catalog';
 import type {
   LlmProvider,
@@ -13,7 +16,11 @@ import type { AliasCatalog } from '../../routing/domain/alias-catalog';
 import type { ChatRequest } from '../domain/chat-request';
 import type { ChatStreamEvent } from '../domain/chat-stream';
 import type { InferenceInput } from '../domain/inference-context';
-import type { InferenceObserver } from '../domain/inference-observer';
+import type {
+  CompletedInference,
+  InferenceObserver,
+  UnpricedModel,
+} from '../domain/inference-observer';
 import type { InferenceStage } from '../domain/inference-stage';
 import { CostStage } from './cost.stage';
 import { InferencePipeline } from './inference-pipeline';
@@ -54,10 +61,19 @@ interface ReceivedCall {
   readonly context: ProviderCallContext;
 }
 
+interface Pacing {
+  readonly clock: SettableMonotonicClock;
+  readonly openingMs: number;
+  readonly msBeforeEachEvent: readonly number[];
+}
+
 class FakeStreamingProvider implements LlmProvider {
   readonly received: ReceivedCall[] = [];
 
-  constructor(private readonly events: readonly ProviderStreamEvent[]) {}
+  constructor(
+    private readonly events: readonly ProviderStreamEvent[],
+    private readonly pacing?: Pacing,
+  ) {}
 
   chat(): Promise<ProviderCompletion> {
     return Promise.reject(new Error('a streamed chat request reached the synchronous method'));
@@ -65,10 +81,11 @@ class FakeStreamingProvider implements LlmProvider {
 
   chatStream(request: ChatRequest, context: ProviderCallContext): Promise<ProviderChatStream> {
     this.received.push({ request, context });
+    this.pacing?.clock.advanceMs(this.pacing.openingMs);
     return Promise.resolve({
       model: 'gpt-4o-2024-08-06',
       providerRequestId: 'provider-req-1',
-      events: inSequence(this.events),
+      events: inSequence(this.events, this.pacing),
     });
   }
 
@@ -77,17 +94,24 @@ class FakeStreamingProvider implements LlmProvider {
   }
 }
 
-async function* inSequence<T>(items: readonly T[]): AsyncGenerator<T, void, undefined> {
-  for (const item of items) {
+async function* inSequence<T>(
+  items: readonly T[],
+  pacing: Pacing | undefined,
+): AsyncGenerator<T, void, undefined> {
+  for (const [index, item] of items.entries()) {
+    pacing?.clock.advanceMs(pacing.msBeforeEachEvent[index] ?? 0);
     yield await Promise.resolve(item);
   }
 }
 
 class RecordingObserver implements InferenceObserver {
   readonly reports: string[] = [];
+  readonly completions: CompletedInference[] = [];
+  readonly streamsWithoutUsage: UnpricedModel[] = [];
 
-  completed(): void {
+  completed(inference: CompletedInference): void {
     this.reports.push('completed');
+    this.completions.push(inference);
   }
 
   providerFailed(): void {
@@ -105,11 +129,27 @@ class RecordingObserver implements InferenceObserver {
   priceLookupFailed(): void {
     this.reports.push('priceLookupFailed');
   }
+
+  streamUsageMissing(model: UnpricedModel): void {
+    this.reports.push('streamUsageMissing');
+    this.streamsWithoutUsage.push(model);
+  }
 }
 
 const STAGE_FAILURE = new Error('a stage failed on the way back');
 
 const NO_PRICES: PriceCatalog = { historyOf: () => Promise.resolve([]) };
+
+const ONE_AND_TWO_DOLLARS_PER_MILLION: PriceCatalog = {
+  historyOf: () =>
+    Promise.resolve([
+      {
+        inputPerMillionTokens: Money.ofMicroUsd(1_000_000n),
+        outputPerMillionTokens: Money.ofMicroUsd(2_000_000n),
+        validFrom: new Date('2026-12-01T00:00:00.000Z'),
+      },
+    ]),
+};
 
 const ALIASES: AliasCatalog = {
   targetsOf: () => Promise.resolve([{ provider: 'openai', model: 'gpt-4o' }]),
@@ -123,20 +163,31 @@ const failingAfterTheProvider: InferenceStage = {
   },
 };
 
+interface StreamChatOptions {
+  readonly observer?: InferenceObserver;
+  readonly stagesBeforeRouter?: readonly InferenceStage[];
+  readonly prices?: PriceCatalog;
+  readonly monotonicClock?: MonotonicClock;
+}
+
 function streamChat(
   provider: LlmProvider,
-  observer: InferenceObserver = new RecordingObserver(),
-  stagesBeforeRouter: readonly InferenceStage[] = [],
+  {
+    observer = new RecordingObserver(),
+    stagesBeforeRouter = [],
+    prices = NO_PRICES,
+    monotonicClock = new SettableMonotonicClock(),
+  }: StreamChatOptions = {},
 ): StreamChatUseCase {
   const clock = new FixedClock(NOW);
   const pipeline = new InferencePipeline([
     ...stagesBeforeRouter,
     new RouterStage(ALIASES),
-    new CostStage(NO_PRICES, observer),
+    new CostStage(prices, observer),
     new ProviderStage({ isConfigured: () => true, get: () => provider }),
   ]);
   return new StreamChatUseCase(
-    new InferenceRunner(pipeline, clock, { nowMs: () => 0 }, observer),
+    new InferenceRunner(pipeline, clock, monotonicClock, observer),
     clock,
     { bytes: (size) => ASCENDING_BYTES.subarray(0, size) },
   );
@@ -179,11 +230,78 @@ describe('StreamChatUseCase', () => {
   it('reports neither a completion nor a missing price when the stream is only open', async () => {
     const observer = new RecordingObserver();
 
-    const stream = await streamChat(new FakeStreamingProvider(HELLO_WITH_USAGE), observer).execute(
-      INPUT,
-    );
+    const stream = await streamChat(new FakeStreamingProvider(HELLO_WITH_USAGE), {
+      observer,
+    }).execute(INPUT);
 
     expect(stream.model).toBe('gpt-4o');
+    expect(observer.reports).toEqual([]);
+  });
+
+  it('reports one streamed completion once the stream is read to its end, timing the first token at the first delta with text', async () => {
+    const clock = new SettableMonotonicClock();
+    const observer = new RecordingObserver();
+    const provider = new FakeStreamingProvider(HELLO_WITH_USAGE, {
+      clock,
+      openingMs: 40,
+      msBeforeEachEvent: [10, 50, 30, 15, 5],
+    });
+    const stream = await streamChat(provider, {
+      observer,
+      prices: ONE_AND_TWO_DOLLARS_PER_MILLION,
+      monotonicClock: clock,
+    }).execute(INPUT);
+
+    await allOf(stream.events);
+
+    expect(observer.reports).toEqual(['completed']);
+    expect(observer.completions).toMatchObject([
+      {
+        operation: 'chat-stream',
+        stream: true,
+        alias: 'inteligente',
+        provider: 'openai',
+        model: 'gpt-4o',
+        durationMs: 150,
+        timeToFirstTokenMs: 100,
+        promptTokens: 12,
+        completionTokens: 5,
+        providerRequestId: 'provider-req-1',
+        cost: { microUsd: 22n },
+      },
+    ]);
+  });
+
+  it('warns that the usage is missing and reports the completion with unknown tokens and cost, without a missing price', async () => {
+    const observer = new RecordingObserver();
+    const stream = await streamChat(new FakeStreamingProvider(HELLO_WITHOUT_USAGE), {
+      observer,
+      prices: ONE_AND_TWO_DOLLARS_PER_MILLION,
+    }).execute(INPUT);
+
+    await allOf(stream.events);
+
+    expect(observer.reports).toEqual(['streamUsageMissing', 'completed']);
+    expect(observer.streamsWithoutUsage).toEqual([{ provider: 'openai', model: 'gpt-4o' }]);
+    expect(observer.completions).toMatchObject([
+      { stream: true, promptTokens: undefined, completionTokens: undefined, cost: undefined },
+    ]);
+  });
+
+  it('reports no completion when the reader leaves the stream before its end', async () => {
+    const observer = new RecordingObserver();
+    const stream = await streamChat(new FakeStreamingProvider(HELLO_WITH_USAGE), {
+      observer,
+      prices: ONE_AND_TWO_DOLLARS_PER_MILLION,
+    }).execute(INPUT);
+    const reader = stream.events[Symbol.asyncIterator]();
+
+    expect(await reader.next()).toEqual({
+      done: false,
+      value: { kind: 'content-delta', content: 'Hel' },
+    });
+    await reader.return?.();
+
     expect(observer.reports).toEqual([]);
   });
 
@@ -202,7 +320,9 @@ describe('StreamChatUseCase', () => {
     const observer = new RecordingObserver();
 
     await expect(
-      streamChat(provider, observer, [failingAfterTheProvider]).execute(INPUT),
+      streamChat(provider, { observer, stagesBeforeRouter: [failingAfterTheProvider] }).execute(
+        INPUT,
+      ),
     ).rejects.toBe(STAGE_FAILURE);
 
     expect(provider.received.map(({ context }) => context.signal.aborted)).toEqual([true]);

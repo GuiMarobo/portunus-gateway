@@ -59,17 +59,18 @@ Validadas com Zod na subida (`loadConfig` de `@portunus/common`). Inválidas, o 
 
 Um cenário é uma lista de pares `chave=valor` separados por `;`. O mock não guarda estado entre requisições: cada chamada traz o seu cenário, e testes em paralelo não interferem entre si.
 
-| Chave         | Valor                                        | Efeito                                                                                                                         |
-| ------------- | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `latency`     | `N` ou `MIN-MAX` (ms)                        | Espera antes da resposta (ou antes dos headers, em stream). Intervalo = sorteio uniforme                                       |
-| `ttfb`        | `N` ou `MIN-MAX` (ms)                        | Só em stream: espera entre os headers `200` e o primeiro chunk                                                                 |
-| `chunk-delay` | `N` (ms)                                     | Só em stream: intervalo entre chunks                                                                                           |
-| `tokens`      | `N` (até 4096)                               | Tamanho da resposta em tokens (também em stream), no lugar de `MOCK_DEFAULT_COMPLETION_TOKENS`; `max_tokens` menor ainda corta |
-| `error`       | `429`, `500`, `503`, `timeout`, `stream-cut` | Falha a simular                                                                                                                |
-| `error-rate`  | `0` a `1`                                    | Probabilidade de aplicar o `error` (padrão `1`)                                                                                |
-| `retry-after` | `N` (s, até 3600)                            | Header `Retry-After` do `429`                                                                                                  |
-| `cut-after`   | `N` (chunks)                                 | Com `stream-cut`: quantos chunks de conteúdo saem antes do corte (padrão `0`)                                                  |
-| `seed`        | inteiro de `0` a `2³²−1`                     | Semente dos sorteios desta requisição: `latency` e `ttfb` em intervalo e `error-rate`                                          |
+| Chave         | Valor                                        | Efeito                                                                                                                                                                  |
+| ------------- | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `latency`     | `N` ou `MIN-MAX` (ms)                        | Espera antes da resposta (ou antes dos headers, em stream). Intervalo = sorteio uniforme                                                                                |
+| `ttfb`        | `N` ou `MIN-MAX` (ms)                        | Só em stream: espera entre os headers `200` e o primeiro chunk                                                                                                          |
+| `chunk-delay` | `N` (ms)                                     | Só em stream: intervalo entre chunks                                                                                                                                    |
+| `tokens`      | `N` (até 4096)                               | Tamanho da resposta em tokens (também em stream), no lugar de `MOCK_DEFAULT_COMPLETION_TOKENS`; `max_tokens` menor ainda corta                                          |
+| `usage`       | `omit`                                       | Só em stream: não manda o chunk de `usage` mesmo com `stream_options.include_usage` (os chunks de escolha seguem com `usage: null`); é o provedor que esquece o `usage` |
+| `error`       | `429`, `500`, `503`, `timeout`, `stream-cut` | Falha a simular                                                                                                                                                         |
+| `error-rate`  | `0` a `1`                                    | Probabilidade de aplicar o `error` (padrão `1`)                                                                                                                         |
+| `retry-after` | `N` (s, até 3600)                            | Header `Retry-After` do `429`                                                                                                                                           |
+| `cut-after`   | `N` (chunks)                                 | Com `stream-cut`: quantos chunks de conteúdo saem antes do corte (padrão `0`)                                                                                           |
+| `seed`        | inteiro de `0` a `2³²−1`                     | Semente dos sorteios desta requisição: `latency` e `ttfb` em intervalo e `error-rate`                                                                                   |
 
 O que cada falha faz:
 

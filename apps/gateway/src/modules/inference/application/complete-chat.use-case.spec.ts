@@ -128,6 +128,10 @@ class RecordingObserver implements InferenceObserver {
   priceLookupFailed(): void {
     return;
   }
+
+  streamUsageMissing(): void {
+    return;
+  }
 }
 
 const NO_PRICES: PriceCatalog = { historyOf: () => Promise.resolve([]) };
@@ -244,6 +248,7 @@ describe('CompleteChatUseCase', () => {
 
     expect(observer.completions).toEqual([
       {
+        stream: false,
         operation: 'chat',
         alias: 'inteligente',
         provider: 'openai',

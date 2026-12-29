@@ -1,9 +1,11 @@
+import type { Money } from '../../pricing/domain/money';
 import type { FinishReason, ProviderTokenUsage } from '../../providers/domain/llm-provider';
 
 export interface ChatStreamEnd {
   readonly kind: 'end';
   readonly finishReason: FinishReason;
   readonly usage: ProviderTokenUsage | undefined;
+  readonly cost?: Money;
 }
 
 export type ChatStreamEvent =

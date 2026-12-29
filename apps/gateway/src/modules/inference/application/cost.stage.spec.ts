@@ -3,6 +3,7 @@ import type { ModelPrice } from '../../pricing/domain/model-price';
 import { Money } from '../../pricing/domain/money';
 import type { PriceCatalog } from '../../pricing/domain/price-catalog';
 import { ProviderTimeoutError } from '../../providers/domain/provider-timeout.error';
+import type { ChatStreamEvent } from '../domain/chat-stream';
 import type { InferenceAnswer } from '../domain/inference-answer';
 import type { InferenceContext } from '../domain/inference-context';
 import type { InferenceObserver, UnpricedModel } from '../domain/inference-observer';
@@ -93,9 +94,73 @@ class RecordingObserver implements InferenceObserver {
   priceLookupFailed(model: UnpricedModel): void {
     this.failedPriceLookups.push(model);
   }
+
+  streamUsageMissing(): void {
+    throw new Error('the cost stage does not report missing stream usage');
+  }
 }
 
 const answering: NextStage = () => Promise.resolve(ANSWER);
+
+const STREAM_CONTEXT: InferenceContext = {
+  ...CONTEXT,
+  request: {
+    operation: 'chat-stream',
+    model: 'rapido',
+    messages: [{ role: 'user', content: 'Hi' }],
+  },
+};
+
+const HELLO_DELTAS: readonly ChatStreamEvent[] = [
+  { kind: 'content-delta', content: 'Hel' },
+  { kind: 'content-delta', content: 'lo!' },
+];
+
+const END_WITH_USAGE: ChatStreamEvent = {
+  kind: 'end',
+  finishReason: 'stop',
+  usage: { promptTokens: 12, completionTokens: 5 },
+};
+
+const END_WITHOUT_USAGE: ChatStreamEvent = { kind: 'end', finishReason: 'stop', usage: undefined };
+
+class RecordedSequence implements AsyncIterable<ChatStreamEvent> {
+  reads = 0;
+
+  constructor(private readonly events: readonly ChatStreamEvent[]) {}
+
+  async *[Symbol.asyncIterator](): AsyncGenerator<ChatStreamEvent, void, undefined> {
+    for (const event of this.events) {
+      this.reads += 1;
+      yield await Promise.resolve(event);
+    }
+  }
+}
+
+function streamingAnswer(events: AsyncIterable<ChatStreamEvent>): NextStage {
+  return () =>
+    Promise.resolve({
+      operation: 'chat-stream',
+      target: { provider: 'mock', model: 'mock-small' },
+      providerRequestId: 'provider-req-1',
+      events,
+    });
+}
+
+function streamedEventsOf(answer: InferenceAnswer): AsyncIterable<ChatStreamEvent> {
+  if (answer.operation !== 'chat-stream') {
+    throw new Error('the stage answered a stream with another operation');
+  }
+  return answer.events;
+}
+
+async function allOf(events: AsyncIterable<ChatStreamEvent>): Promise<ChatStreamEvent[]> {
+  const collected: ChatStreamEvent[] = [];
+  for await (const event of events) {
+    collected.push(event);
+  }
+  return collected;
+}
 
 function costStage(
   histories: ReadonlyMap<string, readonly ModelPrice[]>,
@@ -162,5 +227,78 @@ describe('CostStage', () => {
     ).rejects.toBe(timeout);
     expect(catalog.lookups).toEqual([]);
     expect(observer.unpricedModels).toEqual([]);
+  });
+
+  describe('on a streamed chat', () => {
+    const MISSING_PRICE = [{ provider: 'mock', model: 'mock-small' }];
+
+    it('passes the content through in order, reading one event per event read, and prices the terminal event at the acceptance instant', async () => {
+      const source = new RecordedSequence([...HELLO_DELTAS, END_WITH_USAGE]);
+      const stage = costStage(
+        new Map([
+          ['mock/mock-small', [PRICE_STARTING_AFTER_ACCEPTANCE, PRICE_EFFECTIVE_AT_ACCEPTANCE]],
+        ]),
+      );
+
+      const answer = await stage.handle(STREAM_CONTEXT, streamingAnswer(source));
+      const reader = streamedEventsOf(answer)[Symbol.asyncIterator]();
+
+      expect(await reader.next()).toEqual({ done: false, value: HELLO_DELTAS[0] });
+      expect(source.reads).toBe(1);
+      expect(await reader.next()).toEqual({ done: false, value: HELLO_DELTAS[1] });
+      expect(source.reads).toBe(2);
+      const end = await reader.next();
+      expect(end).toMatchObject({ done: false, value: END_WITH_USAGE });
+      expect(end.value).toMatchObject({ cost: { microUsd: 22n } });
+      expect(await reader.next()).toEqual({ done: true, value: undefined });
+    });
+
+    it.each<[string, PriceCatalog, ChatStreamEvent, UnpricedModel[], UnpricedModel[]]>([
+      [
+        'the provider sent no usage, without looking up a price or warning',
+        new UnavailablePriceCatalog(),
+        END_WITHOUT_USAGE,
+        [],
+        [],
+      ],
+      [
+        'the model has no price, warning that the price is missing',
+        new FakePriceCatalog(new Map()),
+        END_WITH_USAGE,
+        MISSING_PRICE,
+        [],
+      ],
+      [
+        'the only price starts after the acceptance instant, warning that the price is missing',
+        new FakePriceCatalog(new Map([['mock/mock-small', [PRICE_STARTING_AFTER_ACCEPTANCE]]])),
+        END_WITH_USAGE,
+        MISSING_PRICE,
+        [],
+      ],
+      [
+        'the price lookup fails, warning that the lookup failed',
+        new UnavailablePriceCatalog(),
+        END_WITH_USAGE,
+        [],
+        MISSING_PRICE,
+      ],
+    ])(
+      'ends the stream with an unknown cost and no error when %s',
+      async (_case, catalog, end, unpricedModels, failedPriceLookups) => {
+        const observer = new RecordingObserver();
+        const events = [...HELLO_DELTAS, end];
+
+        const answer = await new CostStage(catalog, observer).handle(
+          STREAM_CONTEXT,
+          streamingAnswer(new RecordedSequence(events)),
+        );
+
+        const delivered = await allOf(streamedEventsOf(answer));
+        expect(delivered).toEqual(events);
+        expect(delivered.at(-1)).not.toHaveProperty('cost');
+        expect(observer.unpricedModels).toEqual(unpricedModels);
+        expect(observer.failedPriceLookups).toEqual(failedPriceLookups);
+      },
+    );
   });
 });
