@@ -611,6 +611,47 @@ describe('POST /v1/chat/completions', () => {
     expect(allLines).not.toContain('chat.completion.chunk');
   });
 
+  it('ends the stream with the usage of the synchronous call when the official SDK asks for include_usage, after choice chunks with usage null', async () => {
+    const request = { ...MARKED_REQUEST, model: PRICED_ALIAS };
+    const synchronous = await sdk().chat.completions.create(request);
+
+    const stream = await sdk().chat.completions.create({
+      ...request,
+      stream: true,
+      stream_options: { include_usage: true },
+    });
+    const chunks: OpenAI.ChatCompletionChunk[] = [];
+    for await (const chunk of stream) {
+      chunks.push(chunk);
+    }
+
+    const usageChunk = chunks.at(-1);
+    expect(usageChunk?.choices).toEqual([]);
+    expect(usageChunk?.usage).toEqual(synchronous.usage);
+    const choiceChunks = chunks.slice(0, -1);
+    expect(choiceChunks.length).toBeGreaterThan(3);
+    for (const chunk of choiceChunks) {
+      expect(chunk.choices).toHaveLength(1);
+      expect(chunk.usage).toBeNull();
+    }
+  });
+
+  it('answers stream_options sent without stream: true with a BadRequestError pointing to stream_options', async () => {
+    const error = await sdk()
+      .chat.completions.create({
+        ...MINIMAL_REQUEST,
+        model: PRICED_ALIAS,
+        stream_options: { include_usage: true },
+      })
+      .then(
+        () => undefined,
+        (rejection: unknown) => rejection,
+      );
+
+    expect(error).toBeInstanceOf(OpenAI.BadRequestError);
+    expect(error).toMatchObject({ status: 400, param: 'stream_options', code: 'invalid_value' });
+  });
+
   it.each<
     [
       string,

@@ -12,7 +12,9 @@ import {
   type ChatCompletionRequest,
   chatCompletionRequestSchema,
   toChatRequest,
+  toChunkFormat,
 } from './chat-completion.request';
+import type { ChunkFormat } from './chat-completion-chunk.response';
 import { type ChatCompletionResponse, toChatCompletionResponse } from './chat-completion.response';
 import { type HijackableReply, sendChatStream } from './chat-stream.writer';
 import { ClientSignal } from './client-signal.decorator';
@@ -38,7 +40,7 @@ export class ChatCompletionsController {
     const input = { tenant, requestId, request: toChatRequest(body), signal };
     try {
       if (body.stream === true) {
-        await this.answerInStream(input, reply);
+        await this.answerInStream(input, toChunkFormat(body), reply);
         return undefined;
       }
       return await this.answerAtOnce(input, reply);
@@ -58,8 +60,9 @@ export class ChatCompletionsController {
 
   private async answerInStream(
     input: InferenceInput<ChatRequest>,
+    format: ChunkFormat,
     reply: HijackableReply,
   ): Promise<void> {
-    await sendChatStream(reply, input.requestId, await this.streamChat.execute(input));
+    await sendChatStream(reply, input.requestId, await this.streamChat.execute(input), format);
   }
 }

@@ -3,7 +3,7 @@ import type { OutgoingHttpHeaders } from 'node:http';
 import { HttpStatus } from '@nestjs/common';
 import { REQUEST_ID_HEADER } from '../../../request-id';
 import type { ChatStream } from '../domain/chat-stream';
-import { toServerSentEvents } from './chat-completion-chunk.response';
+import { type ChunkFormat, toServerSentEvents } from './chat-completion-chunk.response';
 import { GATEWAY_PROVIDER_HEADER } from './inference-http';
 
 const EVENT_STREAM_HEADERS = {
@@ -28,6 +28,7 @@ export async function sendChatStream(
   reply: HijackableReply,
   requestId: string,
   stream: ChatStream,
+  format: ChunkFormat,
 ): Promise<void> {
   try {
     reply.raw.writeHead(HttpStatus.OK, {
@@ -36,7 +37,7 @@ export async function sendChatStream(
       [GATEWAY_PROVIDER_HEADER]: stream.provider,
     });
     reply.hijack();
-    await writeToTheEnd(reply.raw, toServerSentEvents(stream));
+    await writeToTheEnd(reply.raw, toServerSentEvents(stream, format));
   } finally {
     stream.close();
   }

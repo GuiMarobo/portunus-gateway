@@ -3,6 +3,7 @@ import { setImmediate as pendingWorkDone } from 'node:timers/promises';
 import { describe, expect, it } from 'vitest';
 import { ProviderNetworkError } from '../../providers/domain/provider-network.error';
 import type { ChatStream, ChatStreamEvent } from '../domain/chat-stream';
+import type { ChunkFormat } from './chat-completion-chunk.response';
 import {
   type EventStreamResponse,
   type HijackableReply,
@@ -10,6 +11,7 @@ import {
 } from './chat-stream.writer';
 
 const REQUEST_ID = 'req-1';
+const NO_USAGE: ChunkFormat = { includeUsage: false };
 
 class FakeSocketResponse extends EventEmitter implements EventStreamResponse {
   readonly written: string[] = [];
@@ -87,7 +89,7 @@ describe('sendChatStream', () => {
     const response = new FakeSocketResponse(false);
     const stream = new FakeStream();
 
-    const sending = sendChatStream(new FakeReply(response), REQUEST_ID, stream);
+    const sending = sendChatStream(new FakeReply(response), REQUEST_ID, stream, NO_USAGE);
     const progress: { written: number; requested: number }[] = [];
     while (response.state === 'open' && progress.length < 5) {
       await pendingWorkDone();
@@ -110,7 +112,7 @@ describe('sendChatStream', () => {
     const reply = new FakeReply(new HeaderRejectingResponse(true));
     const stream = new FakeStream();
 
-    await expect(sendChatStream(reply, REQUEST_ID, stream)).rejects.toBe(HEADER_FAILURE);
+    await expect(sendChatStream(reply, REQUEST_ID, stream, NO_USAGE)).rejects.toBe(HEADER_FAILURE);
 
     expect(stream.closed).toBe(true);
     expect(reply.hijacked).toBe(false);
@@ -122,7 +124,7 @@ describe('sendChatStream', () => {
     const reply = new FakeReply(new FakeSocketResponse(true));
     const stream = new FakeStream(failure);
 
-    await expect(sendChatStream(reply, REQUEST_ID, stream)).rejects.toBe(failure);
+    await expect(sendChatStream(reply, REQUEST_ID, stream, NO_USAGE)).rejects.toBe(failure);
 
     expect(reply.raw.written).toHaveLength(2);
     expect(reply.raw.state).toBe('destroyed');

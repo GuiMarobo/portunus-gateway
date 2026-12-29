@@ -1,43 +1,77 @@
 import { describe, expect, it } from 'vitest';
+import type { ProviderTokenUsage } from '../../providers/domain/llm-provider';
 import type { ChatStream, ChatStreamEvent } from '../domain/chat-stream';
-import { toServerSentEvents } from './chat-completion-chunk.response';
+import { type ChunkFormat, toServerSentEvents } from './chat-completion-chunk.response';
 
-async function* helloEvents(): AsyncGenerator<ChatStreamEvent, void, undefined> {
+const PROVIDER_USAGE: ProviderTokenUsage = { promptTokens: 12, completionTokens: 5 };
+
+async function* helloEvents(
+  usage: ProviderTokenUsage | undefined,
+): AsyncGenerator<ChatStreamEvent, void, undefined> {
   yield await Promise.resolve({ kind: 'content-delta', content: 'Hel' });
   yield { kind: 'content-delta', content: 'lo\n\n!' };
-  yield {
-    kind: 'end',
-    finishReason: 'length',
-    usage: { promptTokens: 12, completionTokens: 5 },
+  yield { kind: 'end', finishReason: 'length', usage };
+}
+
+function helloStream(usage: ProviderTokenUsage | undefined): ChatStream {
+  return {
+    id: 'chatcmpl-0123456789ABCDEFGHIJKLMN',
+    created: 1796205600,
+    model: 'mock-small',
+    provider: 'mock',
+    events: helloEvents(usage),
+    close: () => undefined,
   };
 }
 
-const STREAM: ChatStream = {
-  id: 'chatcmpl-0123456789ABCDEFGHIJKLMN',
-  created: 1796205600,
-  model: 'mock-small',
-  provider: 'mock',
-  events: helloEvents(),
-  close: () => undefined,
-};
-
-function chunkEvent(choice: string): string {
-  return `data: {"id":"chatcmpl-0123456789ABCDEFGHIJKLMN","object":"chat.completion.chunk","created":1796205600,"model":"mock-small","choices":[${choice}]}\n\n`;
+async function writtenEvents(stream: ChatStream, format: ChunkFormat): Promise<string[]> {
+  const written: string[] = [];
+  for await (const event of toServerSentEvents(stream, format)) {
+    written.push(event);
+  }
+  return written;
 }
 
-describe('toServerSentEvents', () => {
-  it('writes the role chunk, one chunk per delta, the finish chunk and [DONE], without usage', async () => {
-    const written: string[] = [];
-    for await (const event of toServerSentEvents(STREAM)) {
-      written.push(event);
-    }
+function chunkEvent(choices: string, usage = ''): string {
+  return `data: {"id":"chatcmpl-0123456789ABCDEFGHIJKLMN","object":"chat.completion.chunk","created":1796205600,"model":"mock-small","choices":[${choices}]${usage}}\n\n`;
+}
 
-    expect(written).toEqual([
-      chunkEvent('{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}'),
-      chunkEvent('{"index":0,"delta":{"content":"Hel"},"finish_reason":null}'),
-      chunkEvent('{"index":0,"delta":{"content":"lo\\n\\n!"},"finish_reason":null}'),
-      chunkEvent('{"index":0,"delta":{},"finish_reason":"length"}'),
-      'data: [DONE]\n\n',
+const ROLE_CHOICE = '{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}';
+const FIRST_DELTA_CHOICE = '{"index":0,"delta":{"content":"Hel"},"finish_reason":null}';
+const SECOND_DELTA_CHOICE = '{"index":0,"delta":{"content":"lo\\n\\n!"},"finish_reason":null}';
+const FINISH_CHOICE = '{"index":0,"delta":{},"finish_reason":"length"}';
+const NULL_USAGE = ',"usage":null';
+const DONE = 'data: [DONE]\n\n';
+
+describe('toServerSentEvents', () => {
+  it('writes the role chunk, one chunk per delta, the finish chunk and [DONE], without usage, when usage was not asked for', async () => {
+    expect(await writtenEvents(helloStream(PROVIDER_USAGE), { includeUsage: false })).toEqual([
+      chunkEvent(ROLE_CHOICE),
+      chunkEvent(FIRST_DELTA_CHOICE),
+      chunkEvent(SECOND_DELTA_CHOICE),
+      chunkEvent(FINISH_CHOICE),
+      DONE,
     ]);
   });
+
+  it.each([
+    [
+      'reported by the provider, adds a usage chunk with the summed total before [DONE]',
+      PROVIDER_USAGE,
+      [chunkEvent('', ',"usage":{"prompt_tokens":12,"completion_tokens":5,"total_tokens":17}')],
+    ],
+    ['missing from the provider, adds no usage chunk', undefined, []],
+  ])(
+    'with include_usage, marks every choice chunk with usage null and, with usage %s',
+    async (_description, usage, usageChunks) => {
+      expect(await writtenEvents(helloStream(usage), { includeUsage: true })).toEqual([
+        chunkEvent(ROLE_CHOICE, NULL_USAGE),
+        chunkEvent(FIRST_DELTA_CHOICE, NULL_USAGE),
+        chunkEvent(SECOND_DELTA_CHOICE, NULL_USAGE),
+        chunkEvent(FINISH_CHOICE, NULL_USAGE),
+        ...usageChunks,
+        DONE,
+      ]);
+    },
+  );
 });
