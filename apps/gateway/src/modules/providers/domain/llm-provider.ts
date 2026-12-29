@@ -10,6 +10,11 @@ export interface ProviderTokenUsage {
   readonly completionTokens: number;
 }
 
+export type ProviderStreamEvent =
+  | { readonly kind: 'content-delta'; readonly content: string }
+  | { readonly kind: 'finish'; readonly finishReason: FinishReason }
+  | { readonly kind: 'usage'; readonly usage: ProviderTokenUsage };
+
 export interface ProviderCompletion {
   readonly content: string;
   readonly finishReason: FinishReason;
