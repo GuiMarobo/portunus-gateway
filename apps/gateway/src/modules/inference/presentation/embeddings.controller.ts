@@ -1,9 +1,11 @@
-import { Body, Controller, HttpCode, HttpStatus, Post, Res } from '@nestjs/common';
+import { Body, Controller, HttpCode, HttpStatus, Post, Res, UseFilters } from '@nestjs/common';
 import { CurrentRequestId } from '../../../request-id.decorator';
 import { ZodValidationPipe } from '../../../zod-validation.pipe';
 import type { AuthenticatedTenant } from '../../auth/domain/authenticated-tenant';
 import { CurrentTenant } from '../../auth/presentation/current-tenant.decorator';
 import { CreateEmbeddingsUseCase } from '../application/create-embeddings.use-case';
+import { CancelledInferenceFilter } from './cancelled-inference.filter';
+import { ClientSignal } from './client-signal.decorator';
 import {
   type EmbeddingsRequestBody,
   embeddingsRequestSchema,
@@ -12,6 +14,7 @@ import {
 import { type EmbeddingsResponse, toEmbeddingsResponse } from './embeddings.response';
 import { type HeaderWriter, toInferenceHttpError, writeGatewayHeaders } from './inference-http';
 
+@UseFilters(CancelledInferenceFilter)
 @Controller('v1/embeddings')
 export class EmbeddingsController {
   constructor(private readonly createEmbeddings: CreateEmbeddingsUseCase) {}
@@ -22,6 +25,7 @@ export class EmbeddingsController {
     @Body(new ZodValidationPipe(embeddingsRequestSchema)) body: EmbeddingsRequestBody,
     @CurrentTenant() tenant: AuthenticatedTenant,
     @CurrentRequestId() requestId: string,
+    @ClientSignal() signal: AbortSignal,
     @Res({ passthrough: true }) reply: HeaderWriter,
   ): Promise<EmbeddingsResponse> {
     try {
@@ -29,7 +33,7 @@ export class EmbeddingsController {
         tenant,
         requestId,
         request: toEmbeddingsRequest(body),
-        signal: new AbortController().signal,
+        signal,
       });
       writeGatewayHeaders(reply, list);
       return toEmbeddingsResponse(list);

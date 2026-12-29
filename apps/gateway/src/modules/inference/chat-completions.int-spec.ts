@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../app.factory';
 import { FixedClock } from '../../testing/fixed-clock';
 import { MemoryLogDestination } from '../../testing/memory-log-destination';
-import { mockProviderBaseUrl } from '../../testing/mock-provider';
+import { mockProviderBaseUrl, waitForMockProviderLogEntry } from '../../testing/mock-provider';
 import { SettableClock } from '../../testing/settable-clock';
 import { TEST_ADMIN_API_KEY, UNREACHABLE_PROVIDER_BASE_URL } from '../../testing/test-environment';
 import {
@@ -38,6 +38,9 @@ const ERROR_LEVEL = 50;
 const MOCK_REQUEST_ID = /^req_/;
 const FINISHED_REQUEST_MESSAGES = ['"msg":"request completed"', '"msg":"request errored"'];
 const SHORT_PROVIDER_TIMEOUT_MS = '200';
+const SLOW_SCENARIO = 'latency=20000';
+const SDK_ABORT_AFTER_MS = 500;
+const MOCK_CLIENT_CLOSED_MESSAGE = 'client closed the connection before the response finished';
 const PROMPT_MARKER = 'PROMPT-MARKER-07c1';
 const LOW_BODY_LIMIT_BYTES = 2048;
 const MOCK_LATENCY_MS = 1000;
@@ -236,6 +239,28 @@ describe('POST /v1/chat/completions', () => {
       throw new Error('test infrastructure did not start');
     }
     return infrastructure.environment(overrides);
+  }
+
+  async function withGateway(
+    providerBaseUrl: string,
+    use: (client: OpenAI) => Promise<void>,
+  ): Promise<void> {
+    const gateway = await createApp(
+      environmentWith({ MOCK_PROVIDER_BASE_URL: providerBaseUrl }),
+      logs,
+    );
+    try {
+      await gateway.listen(EPHEMERAL_PORT, LOOPBACK);
+      await use(
+        new OpenAI({
+          baseURL: `${await gateway.getUrl()}/v1`,
+          apiKey: tenantKey,
+          maxRetries: 0,
+        }),
+      );
+    } finally {
+      await gateway.close();
+    }
   }
 
   function sdk(apiKey: string = tenantKey): OpenAI {
@@ -528,6 +553,9 @@ describe('POST /v1/chat/completions', () => {
     const allLines = await allLinesOf(requestId);
     expect(allLines).not.toContain(PROMPT_MARKER);
     expect(allLines).not.toContain(answer);
+    expect(entriesOf(requestId, INFO_LEVEL).map((entry) => entry.msg)).not.toContain(
+      'inference cancelled',
+    );
   });
 
   it('keeps the prompt out of the log when the request fails validation', async () => {
@@ -748,6 +776,46 @@ describe('POST /v1/chat/completions', () => {
       expect(result.status).toBe(413);
       expect(result.body).toEqual(BODY_TOO_LARGE);
     });
+  });
+
+  it('aborts the provider call and logs a cancellation without errors when the SDK aborts a synchronous chat', async () => {
+    const requestId = `cancelled-${randomUUID()}`;
+    await withGateway(mockProviderBaseUrl(SLOW_SCENARIO), async (client) => {
+      const error = await client.chat.completions
+        .create(
+          { ...MARKED_REQUEST, model: PRICED_ALIAS },
+          {
+            headers: { 'x-request-id': requestId },
+            signal: AbortSignal.timeout(SDK_ABORT_AFTER_MS),
+          },
+        )
+        .then(
+          () => undefined,
+          (rejection: unknown) => rejection,
+        );
+
+      expect(error).toBeInstanceOf(OpenAI.APIUserAbortError);
+      expect(
+        await waitForMockProviderLogEntry(
+          (line) => line.includes(requestId) && line.includes(MOCK_CLIENT_CLOSED_MESSAGE),
+        ),
+      ).toMatchObject({ client_request_id: requestId });
+      await logs.waitForLine(
+        (line) => line.includes(requestId) && line.includes('"msg":"inference cancelled"'),
+      );
+    });
+
+    const entries = logs.entries().filter((entry) => entry.request_id === requestId);
+    expect(entries.filter((entry) => entry.msg === 'inference cancelled')).toEqual([
+      expect.objectContaining({
+        level: INFO_LEVEL,
+        operation: 'chat',
+        alias: PRICED_ALIAS,
+        duration_ms: expect.any(Number) as number,
+      }),
+    ]);
+    expect(entries.filter((entry) => Number(entry.level) > INFO_LEVEL)).toEqual([]);
+    expect(logs.lines().join('\n')).not.toContain(PROMPT_MARKER);
   });
 
   it.each<

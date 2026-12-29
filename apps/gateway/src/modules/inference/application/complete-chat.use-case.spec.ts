@@ -16,7 +16,9 @@ import type { AliasTarget } from '../../routing/domain/model-alias';
 import type { ChatRequest } from '../domain/chat-request';
 import type { InferenceContext, InferenceInput } from '../domain/inference-context';
 import type { InferenceStage } from '../domain/inference-stage';
+import { InferenceCancelledError } from '../domain/inference-cancelled.error';
 import type {
+  CancelledInference,
   CompletedInference,
   FailedProviderCall,
   InferenceObserver,
@@ -100,6 +102,7 @@ class SteppingMonotonicClock implements MonotonicClock {
 class RecordingObserver implements InferenceObserver {
   readonly completions: CompletedInference[] = [];
   readonly providerFailures: FailedProviderCall[] = [];
+  readonly cancellations: CancelledInference[] = [];
 
   completed(inference: CompletedInference): void {
     this.completions.push(inference);
@@ -107,6 +110,10 @@ class RecordingObserver implements InferenceObserver {
 
   providerFailed(failure: FailedProviderCall): void {
     this.providerFailures.push(failure);
+  }
+
+  cancelled(cancellation: CancelledInference): void {
+    this.cancellations.push(cancellation);
   }
 
   priceMissing(): void {
@@ -307,6 +314,31 @@ describe('CompleteChatUseCase', () => {
       expect(observer.providerFailures).toEqual([
         { alias: 'inteligente', durationMs: 250.5, ...classification },
       ]);
+      expect(observer.completions).toEqual([]);
+    },
+  );
+
+  it.each<[string, Error]>([
+    ['the abort', new DOMException('This operation was aborted', 'AbortError')],
+    ['a provider failure', new ProviderNetworkError()],
+  ])(
+    'reports a cancellation, not a provider failure, when the caller aborts during the call and the provider rejects with %s',
+    async (_case, rejection) => {
+      const caller = new AbortController();
+      const provider = new FakeProvider(() => {
+        caller.abort();
+        return Promise.reject(rejection);
+      });
+      const observer = new RecordingObserver();
+
+      await expect(
+        completeChat(provider, observer).execute({ ...INPUT, signal: caller.signal }),
+      ).rejects.toBeInstanceOf(InferenceCancelledError);
+
+      expect(observer.cancellations).toEqual([
+        { operation: 'chat', alias: 'inteligente', durationMs: 250.5 },
+      ]);
+      expect(observer.providerFailures).toEqual([]);
       expect(observer.completions).toEqual([]);
     },
   );

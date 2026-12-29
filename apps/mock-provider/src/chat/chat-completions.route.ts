@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { sendInvalidParameter } from '../errors/openai-error';
 import type { Clock, RandomSource } from '../mock-app.factory';
+import { logClientClosed } from '../request-logging';
 import { SCENARIO_PATH_PARAM, type ScenarioHandling } from '../scenario/scenario-pre-handler';
 import { createChatCompletion } from './chat-completion';
 import { chatCompletionChunks } from './chat-completion-chunks';
@@ -67,18 +68,24 @@ export function registerChatCompletionsRoute(
         });
         const { cutAfterContentChunks, ...pacing } = plan.stream;
         reply.hijack();
-        if (cutAfterContentChunks === undefined) {
-          await sendServerSentEvents(reply.raw, chunks, pacing, shutdown);
-          return reply;
-        }
-        const contentChunks = Math.min(cutAfterContentChunks, completion.usage.completion_tokens);
-        await sendServerSentEvents(
+        const cutsTheStream = cutAfterContentChunks !== undefined;
+        const sentChunks = cutsTheStream
+          ? chunks.slice(
+              0,
+              ROLE_CHUNK_COUNT +
+                Math.min(cutAfterContentChunks, completion.usage.completion_tokens),
+            )
+          : chunks;
+        const delivery = await sendServerSentEvents(
           reply.raw,
-          chunks.slice(0, ROLE_CHUNK_COUNT + contentChunks),
+          sentChunks,
           pacing,
           shutdown,
-          'cut',
+          cutsTheStream ? 'cut' : 'done',
         );
+        if (delivery.kind === 'interrupted' && !shutdown.aborted) {
+          logClientClosed(request, delivery.chunksSent);
+        }
         return reply;
       },
     );

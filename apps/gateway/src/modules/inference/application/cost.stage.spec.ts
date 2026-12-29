@@ -82,6 +82,10 @@ class RecordingObserver implements InferenceObserver {
     throw new Error('the cost stage does not report provider failures');
   }
 
+  cancelled(): void {
+    throw new Error('the cost stage does not report cancellations');
+  }
+
   priceMissing(model: UnpricedModel): void {
     this.unpricedModels.push(model);
   }

@@ -24,6 +24,12 @@ export interface FailedProviderCall {
   readonly providerErrorCode: string | undefined;
 }
 
+export interface CancelledInference {
+  readonly operation: InferenceOperation;
+  readonly alias: string;
+  readonly durationMs: number;
+}
+
 export interface UnpricedModel {
   readonly provider: string;
   readonly model: string;
@@ -32,6 +38,7 @@ export interface UnpricedModel {
 export interface InferenceObserver {
   completed(inference: CompletedInference): void;
   providerFailed(failure: FailedProviderCall): void;
+  cancelled(cancellation: CancelledInference): void;
   priceMissing(model: UnpricedModel): void;
   priceLookupFailed(model: UnpricedModel): void;
 }

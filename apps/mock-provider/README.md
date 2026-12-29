@@ -127,6 +127,10 @@ const providerB = new OpenAI({
 
 Use `maxRetries: 0`: o SDK refaz sozinho `429` e `5xx` (2 vezes por padrão, respeitando `Retry-After`), o que deixa os testes lentos e esconde a falha que se queria ver. O prefixo de caminho existe para o gateway enxergar "provedores" diferentes num mesmo processo de mock, trocando só a URL base.
 
+## Log de desistência do cliente
+
+Quando o cliente fecha a conexão antes de a resposta terminar (na espera de `latency`, no `error=timeout` ou no meio de um stream), o mock registra um `info` `client closed the connection before the response finished`, com `client_request_id` (o `x-request-id` recebido) e, no stream, `chunks_sent`. Cortes do próprio mock (`error=stream-cut`, teto do `timeout`, desligamento) não geram essa linha. É por ela que os testes do gateway provam que o cancelamento chegou ao provedor.
+
 ## Determinismo e regra de tokens
 
 A mesma requisição gera sempre o mesmo conteúdo, os mesmos tokens e o mesmo vetor. A chave é o SHA-256 de uma forma canônica (chaves ordenadas) de `model`, `messages` e do limite de tokens; campos ignorados (`temperature`, `user`…) e o cenário não entram, então a resposta com latência é igual à normal. O texto vem de um vocabulário fixo sorteado por um PRNG semeado pelo hash: o mock **nunca ecoa o prompt**. `id` e `created` não entram na garantia.

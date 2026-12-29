@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { parseEnv } from 'node:util';
 import { GenericContainer, Wait } from 'testcontainers';
 import type { TestProject } from 'vitest/node' with { 'resolution-mode': 'import' };
-import { MOCK_PROVIDER_ORIGIN } from './mock-provider';
+import { MOCK_PROVIDER_CONTAINER_ID, MOCK_PROVIDER_ORIGIN } from './mock-provider';
 
 const REPOSITORY_ROOT = resolve(__dirname, '../../../..');
 const COMPOSE_ENV_FILE = resolve(REPOSITORY_ROOT, 'infra/.env');
@@ -32,6 +32,7 @@ export default async function startMockProvider(
     MOCK_PROVIDER_ORIGIN,
     `http://${mock.getHost()}:${String(mock.getMappedPort(MOCK_CONTAINER_PORT))}`,
   );
+  project.provide(MOCK_PROVIDER_CONTAINER_ID, mock.getId());
   return async () => {
     await mock.stop();
   };

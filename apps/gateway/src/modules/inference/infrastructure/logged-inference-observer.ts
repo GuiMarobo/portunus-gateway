@@ -1,6 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { InjectPinoLogger, PinoLogger } from 'nestjs-pino';
 import type {
+  CancelledInference,
   CompletedInference,
   FailedProviderCall,
   InferenceObserver,
@@ -10,6 +11,7 @@ import type { Money } from '../../pricing/domain/money';
 
 const INFERENCE_COMPLETED_MESSAGE = 'inference completed';
 const PROVIDER_CALL_FAILED_MESSAGE = 'provider call failed';
+const INFERENCE_CANCELLED_MESSAGE = 'inference cancelled';
 const PRICE_MISSING_MESSAGE = 'model price missing';
 const PRICE_LOOKUP_FAILED_MESSAGE = 'model price lookup failed';
 
@@ -38,6 +40,17 @@ export class LoggedInferenceObserver implements InferenceObserver {
         cost_micro_usd: toLoggedMicroUsd(inference.cost),
       },
       INFERENCE_COMPLETED_MESSAGE,
+    );
+  }
+
+  cancelled(cancellation: CancelledInference): void {
+    this.logger.info(
+      {
+        operation: cancellation.operation,
+        alias: cancellation.alias,
+        duration_ms: cancellation.durationMs,
+      },
+      INFERENCE_CANCELLED_MESSAGE,
     );
   }
 

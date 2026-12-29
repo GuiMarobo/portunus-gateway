@@ -7,6 +7,7 @@ import {
   providerRequestIdOf,
   tokenUsageOf,
 } from '../domain/inference-answer';
+import { InferenceCancelledError } from '../domain/inference-cancelled.error';
 import type { InferenceContext, InferenceInput } from '../domain/inference-context';
 import type { FailedProviderCall, InferenceObserver } from '../domain/inference-observer';
 import type { InferencePipeline } from './inference-pipeline';
@@ -45,6 +46,14 @@ export class InferenceRunner {
     try {
       return await this.pipeline.run(context);
     } catch (error) {
+      if (context.signal.aborted) {
+        this.observer.cancelled({
+          operation: context.request.operation,
+          alias: context.request.model,
+          durationMs: this.elapsedMsSince(startedAtMs),
+        });
+        throw new InferenceCancelledError();
+      }
       if (error instanceof ProviderError) {
         this.observer.providerFailed(
           failedProviderCall(error, context.request.model, this.elapsedMsSince(startedAtMs)),

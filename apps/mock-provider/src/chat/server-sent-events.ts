@@ -19,13 +19,18 @@ export interface EventStreamResponse extends Writable {
 
 export type StreamEnding = 'done' | 'cut';
 
+export type StreamDelivery =
+  { readonly kind: 'finished' } | { readonly kind: 'interrupted'; readonly chunksSent: number };
+
+const FINISHED: StreamDelivery = { kind: 'finished' };
+
 export async function sendServerSentEvents(
   response: EventStreamResponse,
   chunks: readonly object[],
   { ttfbMs, chunkDelayMs }: StreamPacing,
   shutdown: AbortSignal,
   ending: StreamEnding = 'done',
-): Promise<void> {
+): Promise<StreamDelivery> {
   response.writeHead(OK_STATUS, SSE_HEADERS);
   response.flushHeaders();
   const chunkData = chunks.map((chunk) => JSON.stringify(chunk));
@@ -33,7 +38,7 @@ export async function sendServerSentEvents(
   for (const [position, data] of events.entries()) {
     const delayMs = position === 0 ? ttfbMs : chunkDelayMs;
     if (delayMs > NO_DELAY_MS && !(await waitUnlessClosed(response, delayMs, shutdown))) {
-      return;
+      return { kind: 'interrupted', chunksSent: position };
     }
     const isLast = position === events.length - 1;
     const written =
@@ -41,14 +46,15 @@ export async function sendServerSentEvents(
         ? await writeFlushedUnlessClosed(response, sseEvent(data))
         : response.write(sseEvent(data)) || (await drainUnlessClosed(response, shutdown));
     if (!written) {
-      return;
+      return { kind: 'interrupted', chunksSent: position };
     }
   }
   if (ending === 'cut') {
     response.destroy();
-    return;
+    return FINISHED;
   }
   response.end();
+  return FINISHED;
 }
 
 function writeFlushedUnlessClosed(response: Writable, data: string): Promise<boolean> {

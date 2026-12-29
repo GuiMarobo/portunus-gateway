@@ -91,6 +91,10 @@ class RecordingObserver implements InferenceObserver {
     this.providerFailures.push(failure);
   }
 
+  cancelled(): void {
+    return;
+  }
+
   priceMissing(): void {
     return;
   }
