@@ -12,12 +12,15 @@ import type {
   ProviderEmbeddings,
   ProviderStreamEvent,
 } from '../../providers/domain/llm-provider';
+import { ProviderNetworkError } from '../../providers/domain/provider-network.error';
+import { ProviderError } from '../../providers/domain/provider.error';
 import type { AliasCatalog } from '../../routing/domain/alias-catalog';
 import type { ChatRequest } from '../domain/chat-request';
 import type { ChatStreamEvent } from '../domain/chat-stream';
 import type { InferenceInput } from '../domain/inference-context';
 import type {
   CompletedInference,
+  FailedStream,
   InferenceObserver,
   UnpricedModel,
 } from '../domain/inference-observer';
@@ -56,6 +59,17 @@ const HELLO_WITH_USAGE: readonly ProviderStreamEvent[] = [
   { kind: 'usage', usage: { promptTokens: 12, completionTokens: 5 } },
 ];
 
+const MID_STREAM_FAILURE = new ProviderNetworkError();
+
+type ScriptedStreamEvent = ProviderStreamEvent | ProviderError;
+
+const HELLO_CUT_AFTER_TWO_DELTAS: readonly ScriptedStreamEvent[] = [
+  { kind: 'content-delta', content: '' },
+  { kind: 'content-delta', content: 'Hel' },
+  { kind: 'content-delta', content: 'lo!' },
+  MID_STREAM_FAILURE,
+];
+
 interface ReceivedCall {
   readonly request: ChatRequest;
   readonly context: ProviderCallContext;
@@ -71,7 +85,7 @@ class FakeStreamingProvider implements LlmProvider {
   readonly received: ReceivedCall[] = [];
 
   constructor(
-    private readonly events: readonly ProviderStreamEvent[],
+    private readonly events: readonly ScriptedStreamEvent[],
     private readonly pacing?: Pacing,
   ) {}
 
@@ -94,12 +108,15 @@ class FakeStreamingProvider implements LlmProvider {
   }
 }
 
-async function* inSequence<T>(
-  items: readonly T[],
+async function* inSequence(
+  items: readonly ScriptedStreamEvent[],
   pacing: Pacing | undefined,
-): AsyncGenerator<T, void, undefined> {
+): AsyncGenerator<ProviderStreamEvent, void, undefined> {
   for (const [index, item] of items.entries()) {
     pacing?.clock.advanceMs(pacing.msBeforeEachEvent[index] ?? 0);
+    if (item instanceof ProviderError) {
+      throw item;
+    }
     yield await Promise.resolve(item);
   }
 }
@@ -108,6 +125,7 @@ class RecordingObserver implements InferenceObserver {
   readonly reports: string[] = [];
   readonly completions: CompletedInference[] = [];
   readonly streamsWithoutUsage: UnpricedModel[] = [];
+  readonly failedStreams: FailedStream[] = [];
 
   completed(inference: CompletedInference): void {
     this.reports.push('completed');
@@ -116,6 +134,11 @@ class RecordingObserver implements InferenceObserver {
 
   providerFailed(): void {
     this.reports.push('providerFailed');
+  }
+
+  streamFailed(failure: FailedStream): void {
+    this.reports.push('streamFailed');
+    this.failedStreams.push(failure);
   }
 
   cancelled(): void {
@@ -285,6 +308,50 @@ describe('StreamChatUseCase', () => {
     expect(observer.streamsWithoutUsage).toEqual([{ provider: 'openai', model: 'gpt-4o' }]);
     expect(observer.completions).toMatchObject([
       { stream: true, promptTokens: undefined, completionTokens: undefined, cost: undefined },
+    ]);
+  });
+
+  it('delivers the text read before a provider failure in the middle, then the failure, reporting the stream failure instead of a completion', async () => {
+    const clock = new SettableMonotonicClock();
+    const observer = new RecordingObserver();
+    const provider = new FakeStreamingProvider(HELLO_CUT_AFTER_TWO_DELTAS, {
+      clock,
+      openingMs: 40,
+      msBeforeEachEvent: [10, 50, 30, 15],
+    });
+    const stream = await streamChat(provider, {
+      observer,
+      prices: ONE_AND_TWO_DOLLARS_PER_MILLION,
+      monotonicClock: clock,
+    }).execute(INPUT);
+    const delivered: ChatStreamEvent[] = [];
+
+    const failure = await (async () => {
+      for await (const event of stream.events) {
+        delivered.push(event);
+      }
+    })().then(
+      () => undefined,
+      (rejection: unknown) => rejection,
+    );
+
+    expect(delivered).toEqual([
+      { kind: 'content-delta', content: 'Hel' },
+      { kind: 'content-delta', content: 'lo!' },
+    ]);
+    expect(failure).toBe(MID_STREAM_FAILURE);
+    expect(observer.reports).toEqual(['streamFailed']);
+    expect(observer.failedStreams).toEqual([
+      {
+        operation: 'chat-stream',
+        alias: 'inteligente',
+        provider: 'openai',
+        model: 'gpt-4o',
+        failureKind: 'network',
+        durationMs: 145,
+        deliveredChunks: 2,
+        providerRequestId: 'provider-req-1',
+      },
     ]);
   });
 

@@ -44,6 +44,8 @@ const SLOW_FIRST_CHUNK_SCENARIO = 'ttfb=20000';
 const SLOW_CHUNKS_SCENARIO = 'chunk-delay=5000';
 const SDK_ABORT_AFTER_MS = 500;
 const USAGE_OMITTED_SCENARIO = 'usage=omit';
+const STREAM_CUT_AFTER_CHUNKS = 3;
+const STREAM_CUT_SCENARIO = `error=stream-cut;cut-after=${String(STREAM_CUT_AFTER_CHUNKS)}`;
 const MOCK_CLIENT_CLOSED_MESSAGE = 'client closed the connection before the response finished';
 const PROMPT_MARKER = 'PROMPT-MARKER-07c1';
 const LOW_BODY_LIMIT_BYTES = 2048;
@@ -713,6 +715,49 @@ describe('POST /v1/chat/completions', () => {
       expect(completionEntriesOf(requestId)).toMatchObject([
         { stream: true, prompt_tokens: null, completion_tokens: null, cost_micro_usd: null },
       ]);
+      expect(allLines).not.toContain(PROMPT_MARKER);
+      expect(allLines).not.toContain(text);
+    });
+  });
+
+  it('delivers the first deltas and then an OpenAI APIError when the provider cuts the stream in the middle, logging the stream failure without content nor a completion', async () => {
+    const requestId = `stream-cut-${randomUUID()}`;
+
+    await withGateway(mockProviderBaseUrl(STREAM_CUT_SCENARIO), async (client) => {
+      const stream = await client.chat.completions.create(
+        { ...MARKED_REQUEST, model: PRICED_ALIAS, stream: true },
+        { headers: { 'x-request-id': requestId } },
+      );
+      const deltas: string[] = [];
+
+      const error = await (async () => {
+        for await (const chunk of stream) {
+          deltas.push(chunk.choices[0]?.delta.content ?? '');
+        }
+      })().then(
+        () => undefined,
+        (rejection: unknown) => rejection,
+      );
+      const allLines = await allLinesOf(requestId);
+
+      expect(error).toBeInstanceOf(OpenAI.APIError);
+      expect(error).toMatchObject({ code: 'provider_error', message: PROVIDER_ERROR.message });
+      const text = deltas.join('');
+      expect(deltas.filter((delta) => delta !== '')).toHaveLength(STREAM_CUT_AFTER_CHUNKS);
+      expect(entriesOf(requestId, ERROR_LEVEL)).toEqual([
+        expect.objectContaining({
+          msg: 'inference stream failed',
+          operation: 'chat-stream',
+          alias: PRICED_ALIAS,
+          provider: 'mock',
+          model: 'mock-small',
+          failure_kind: 'network',
+          duration_ms: expect.any(Number) as number,
+          delivered_chunks: STREAM_CUT_AFTER_CHUNKS,
+          provider_request_id: expect.stringMatching(MOCK_REQUEST_ID) as string,
+        }),
+      ]);
+      expect(completionEntriesOf(requestId)).toEqual([]);
       expect(allLines).not.toContain(PROMPT_MARKER);
       expect(allLines).not.toContain(text);
     });

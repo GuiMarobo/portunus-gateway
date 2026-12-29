@@ -119,8 +119,20 @@ describe('sendChatStream', () => {
     expect(reply.raw.state).toBe('open');
   });
 
-  it('cuts the connection and closes the stream when it fails after the first byte', async () => {
-    const failure = new ProviderNetworkError();
+  it('ends the response right after the error event and closes the stream when the provider fails after the first byte', async () => {
+    const reply = new FakeReply(new FakeSocketResponse(true));
+    const stream = new FakeStream(new ProviderNetworkError());
+
+    await sendChatStream(reply, REQUEST_ID, stream, NO_USAGE);
+
+    expect(reply.raw.written).toHaveLength(3);
+    expect(reply.raw.written.at(-1)).toContain('"code":"provider_error"');
+    expect(reply.raw.state).toBe('ended');
+    expect(stream.closed).toBe(true);
+  });
+
+  it('cuts the connection and closes the stream when an unexpected error escapes after the first byte', async () => {
+    const failure = new Error('a bug after the first byte');
     const reply = new FakeReply(new FakeSocketResponse(true));
     const stream = new FakeStream(failure);
 

@@ -1,5 +1,7 @@
 import type { FinishReason, ProviderTokenUsage } from '../../providers/domain/llm-provider';
+import { ProviderError } from '../../providers/domain/provider.error';
 import type { ChatStream, ChatStreamEvent } from '../domain/chat-stream';
+import { toProviderFailureError } from './provider-failure.response';
 
 const CHUNK_OBJECT = 'chat.completion.chunk';
 const FIRST_CHOICE_INDEX = 0;
@@ -37,6 +39,24 @@ const ROLE_CHOICE: ChunkChoice = {
 };
 
 export async function* toServerSentEvents(
+  stream: ChatStream,
+  format: ChunkFormat,
+): AsyncGenerator<string, void, undefined> {
+  try {
+    yield* chunkEventsOf(stream, format);
+  } catch (error) {
+    if (!(error instanceof ProviderError)) {
+      throw error;
+    }
+    yield providerFailureEvent(error);
+  }
+}
+
+function providerFailureEvent(failure: ProviderError): string {
+  return serverSentEvent(JSON.stringify(toProviderFailureError(failure).toResponseBody()));
+}
+
+async function* chunkEventsOf(
   stream: ChatStream,
   format: ChunkFormat,
 ): AsyncGenerator<string, void, undefined> {

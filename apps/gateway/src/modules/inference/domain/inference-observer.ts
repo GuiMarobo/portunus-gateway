@@ -37,6 +37,17 @@ export interface FailedProviderCall {
   readonly providerErrorCode: string | undefined;
 }
 
+export interface FailedStream {
+  readonly operation: InferenceOperation;
+  readonly alias: string;
+  readonly provider: string;
+  readonly model: string;
+  readonly failureKind: ProviderFailureKind;
+  readonly durationMs: number;
+  readonly deliveredChunks: number;
+  readonly providerRequestId: string | undefined;
+}
+
 export interface CancelledInference {
   readonly operation: InferenceOperation;
   readonly alias: string;
@@ -51,6 +62,7 @@ export interface UnpricedModel {
 export interface InferenceObserver {
   completed(inference: CompletedInference): void;
   providerFailed(failure: FailedProviderCall): void;
+  streamFailed(failure: FailedStream): void;
   cancelled(cancellation: CancelledInference): void;
   priceMissing(model: UnpricedModel): void;
   priceLookupFailed(model: UnpricedModel): void;

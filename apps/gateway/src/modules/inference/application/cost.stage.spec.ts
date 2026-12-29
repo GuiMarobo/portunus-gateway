@@ -83,6 +83,10 @@ class RecordingObserver implements InferenceObserver {
     throw new Error('the cost stage does not report provider failures');
   }
 
+  streamFailed(): void {
+    throw new Error('the cost stage does not report stream failures');
+  }
+
   cancelled(): void {
     throw new Error('the cost stage does not report cancellations');
   }

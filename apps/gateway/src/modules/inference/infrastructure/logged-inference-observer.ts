@@ -4,6 +4,7 @@ import type {
   CancelledInference,
   CompletedInference,
   FailedProviderCall,
+  FailedStream,
   InferenceObserver,
   UnpricedModel,
 } from '../domain/inference-observer';
@@ -11,6 +12,7 @@ import type { Money } from '../../pricing/domain/money';
 
 const INFERENCE_COMPLETED_MESSAGE = 'inference completed';
 const PROVIDER_CALL_FAILED_MESSAGE = 'provider call failed';
+const INFERENCE_STREAM_FAILED_MESSAGE = 'inference stream failed';
 const INFERENCE_CANCELLED_MESSAGE = 'inference cancelled';
 const PRICE_MISSING_MESSAGE = 'model price missing';
 const PRICE_LOOKUP_FAILED_MESSAGE = 'model price lookup failed';
@@ -45,6 +47,22 @@ export class LoggedInferenceObserver implements InferenceObserver {
         cost_micro_usd: toLoggedMicroUsd(inference.cost),
       },
       INFERENCE_COMPLETED_MESSAGE,
+    );
+  }
+
+  streamFailed(failure: FailedStream): void {
+    this.logger.error(
+      {
+        operation: failure.operation,
+        alias: failure.alias,
+        provider: failure.provider,
+        model: failure.model,
+        failure_kind: failure.failureKind,
+        duration_ms: failure.durationMs,
+        delivered_chunks: failure.deliveredChunks,
+        provider_request_id: failure.providerRequestId,
+      },
+      INFERENCE_STREAM_FAILED_MESSAGE,
     );
   }
 

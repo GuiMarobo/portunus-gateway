@@ -117,6 +117,10 @@ class RecordingObserver implements InferenceObserver {
     this.providerFailures.push(failure);
   }
 
+  streamFailed(): void {
+    throw new Error('a synchronous chat does not report stream failures');
+  }
+
   cancelled(cancellation: CancelledInference): void {
     this.cancellations.push(cancellation);
   }

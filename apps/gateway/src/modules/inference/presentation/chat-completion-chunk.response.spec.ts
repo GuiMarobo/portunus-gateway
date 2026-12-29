@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { ProviderTokenUsage } from '../../providers/domain/llm-provider';
+import { ProviderNetworkError } from '../../providers/domain/provider-network.error';
+import { ProviderTimeoutError } from '../../providers/domain/provider-timeout.error';
+import type { ProviderError } from '../../providers/domain/provider.error';
 import type { ChatStream, ChatStreamEvent } from '../domain/chat-stream';
 import { type ChunkFormat, toServerSentEvents } from './chat-completion-chunk.response';
 
@@ -22,6 +25,17 @@ function helloStream(usage: ProviderTokenUsage | undefined): ChatStream {
     events: helloEvents(usage),
     close: () => undefined,
   };
+}
+
+async function* failingAfterTheFirstDelta(
+  failure: ProviderError,
+): AsyncGenerator<ChatStreamEvent, void, undefined> {
+  yield await Promise.resolve({ kind: 'content-delta', content: 'Hel' });
+  throw failure;
+}
+
+function streamFailingWith(failure: ProviderError): ChatStream {
+  return { ...helloStream(undefined), events: failingAfterTheFirstDelta(failure) };
 }
 
 async function writtenEvents(stream: ChatStream, format: ChunkFormat): Promise<string[]> {
@@ -71,6 +85,28 @@ describe('toServerSentEvents', () => {
         chunkEvent(FINISH_CHOICE, NULL_USAGE),
         ...usageChunks,
         DONE,
+      ]);
+    },
+  );
+
+  it.each([
+    [
+      'provider_error after a failure of the provider',
+      new ProviderNetworkError(),
+      'data: {"error":{"message":"The model provider failed to process your request.","type":"api_error","param":null,"code":"provider_error"}}\n\n',
+    ],
+    [
+      'provider_timeout after a timeout of the provider',
+      new ProviderTimeoutError(),
+      'data: {"error":{"message":"The model provider did not respond in time. Please retry your request.","type":"api_error","param":null,"code":"provider_timeout"}}\n\n',
+    ],
+  ])(
+    'ends a stream that fails after the first byte with one OpenAI error event %s, without [DONE]',
+    async (_description, failure, errorEvent) => {
+      expect(await writtenEvents(streamFailingWith(failure), { includeUsage: false })).toEqual([
+        chunkEvent(ROLE_CHOICE),
+        chunkEvent(FIRST_DELTA_CHOICE),
+        errorEvent,
       ]);
     },
   );

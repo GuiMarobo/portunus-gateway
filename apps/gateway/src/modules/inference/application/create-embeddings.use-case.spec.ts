@@ -96,6 +96,10 @@ class RecordingObserver implements InferenceObserver {
     this.providerFailures.push(failure);
   }
 
+  streamFailed(): void {
+    throw new Error('embeddings do not report stream failures');
+  }
+
   cancelled(): void {
     return;
   }

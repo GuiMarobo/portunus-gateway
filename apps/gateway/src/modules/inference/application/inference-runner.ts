@@ -77,13 +77,31 @@ export class InferenceRunner {
   ): AsyncGenerator<ChatStreamEvent, void, undefined> {
     let firstTokenAtMs: number | undefined;
     let end: ChatStreamEnd | undefined;
-    for await (const event of answer.events) {
-      if (event.kind === 'content-delta') {
-        firstTokenAtMs ??= this.monotonicClock.nowMs();
-      } else {
-        end = event;
+    let deliveredChunks = 0;
+    try {
+      for await (const event of answer.events) {
+        if (event.kind === 'content-delta') {
+          firstTokenAtMs ??= this.monotonicClock.nowMs();
+        } else {
+          end = event;
+        }
+        yield event;
+        deliveredChunks += 1;
       }
-      yield event;
+    } catch (error) {
+      if (error instanceof ProviderError) {
+        this.observer.streamFailed({
+          operation: answer.operation,
+          alias,
+          provider: answer.target.provider,
+          model: answer.target.model,
+          failureKind: error.kind,
+          durationMs: this.elapsedMsSince(startedAtMs),
+          deliveredChunks,
+          providerRequestId: answer.providerRequestId,
+        });
+      }
+      throw error;
     }
     if (end === undefined) {
       throw new PipelineAssemblyError('the stream ended without its terminal event');
