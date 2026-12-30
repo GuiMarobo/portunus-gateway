@@ -311,7 +311,10 @@ describe('OpenAiAdapter', () => {
 
   describe('chat stream', () => {
     it('resolves with the model and provider request id before any event is consumed', async () => {
-      const stream = await adapter(mockProviderBaseUrl()).chatStream(MINIMAL_REQUEST, callContext());
+      const stream = await adapter(mockProviderBaseUrl()).chatStream(
+        MINIMAL_REQUEST,
+        callContext(),
+      );
 
       expect(stream.model).toBe('gpt-4o-mini');
       expect(stream.providerRequestId).toMatch(PROVIDER_REQUEST_ID);
