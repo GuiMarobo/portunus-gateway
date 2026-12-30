@@ -1,5 +1,9 @@
+import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import OpenAI, { APIError, BadRequestError, NotFoundError } from 'openai';
+import { readFile } from 'node:fs/promises';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { promisify } from 'node:util';
+import OpenAI, { APIError, APIUserAbortError, BadRequestError, NotFoundError } from 'openai';
 import { z } from 'zod';
 
 const DEFAULT_GATEWAY_URL = 'http://localhost:3000';
@@ -33,6 +37,28 @@ const TOKENS_PER_PRICE_UNIT = 1_000_000n;
 const MICRO_USD_DIGITS = 6;
 const DOLLARS_FORMAT = /^(\d+)(?:\.(\d{1,6}))?$/;
 const EXIT_FAILURE = 1;
+const GATEWAY_LOG_FILE_VARIABLE = 'GATEWAY_LOG_FILE';
+const SLOW_GATEWAY_LOG_FILE_VARIABLE = 'SLOW_GATEWAY_LOG_FILE';
+const REQUEST_ID_HEADER = 'x-request-id';
+const CONTENT_TYPE_HEADER = 'content-type';
+const EVENT_STREAM_TYPE = 'text/event-stream';
+const ASSISTANT_ROLE = 'assistant';
+const FINISH_REASONS: readonly string[] = ['stop', 'length'];
+const PROVIDER_ERROR_CODE = 'provider_error';
+const COMPLETED_MESSAGE = 'inference completed';
+const STREAM_FAILED_MESSAGE = 'inference stream failed';
+const CANCELLED_MESSAGE = 'inference cancelled';
+const MOCK_CLIENT_CLOSED_MESSAGE = 'client closed the connection before the response finished';
+const ABORT_AFTER_DELTAS = 2;
+const LOG_POLL_INTERVAL_MS = 250;
+const LOG_POLL_ATTEMPTS = 40;
+const LOG_READ_MAX_BYTES = 64 * 1024 * 1024;
+const REPOSITORY_ROOT = new URL('../../../../', import.meta.url);
+const COMPOSE_SCRIPT = 'scripts/compose.mjs';
+const MOCK_SERVICE = 'mock-provider';
+const MOCK_LOG_WINDOW = '10m';
+const SLOW_SCENARIO_URL =
+  'http://localhost:3001/scenarios/chunk-delay=300;error=stream-cut;cut-after=6/v1';
 
 interface DemoAlias {
   readonly name: string;
@@ -89,12 +115,15 @@ const priceSchema = z.object({
   valid_until: z.string().nullable(),
 });
 const priceListSchema = z.object({ data: z.array(priceSchema) });
+const logEntrySchema = z.looseObject({ msg: z.string() });
 
 type CreatedTenant = z.infer<typeof createdTenantSchema>;
 type IssuedKey = z.infer<typeof issuedKeySchema>;
 type ProviderList = z.infer<typeof providerListSchema>;
 type Alias = z.infer<typeof aliasSchema>;
 type Price = z.infer<typeof priceSchema>;
+type LogEntry = z.infer<typeof logEntrySchema>;
+type ChatChunk = OpenAI.Chat.Completions.ChatCompletionChunk;
 
 interface TokenUsage {
   readonly input: number;
@@ -119,6 +148,25 @@ class DemoStepFailed extends Error {
 
 class DemoAborted extends Error {
   override readonly name = 'DemoAborted';
+}
+
+class LogUnavailable extends Error {
+  override readonly name = 'LogUnavailable';
+}
+
+interface StreamedCall {
+  readonly requestId: string;
+  readonly provider: string | null;
+  readonly cost: string | null;
+  readonly contentType: string | null;
+  readonly chunks: readonly ChatChunk[];
+  readonly text: string;
+}
+
+interface InterruptedStream {
+  readonly requestId: string;
+  readonly deltas: number;
+  readonly error: unknown;
 }
 
 class AdminClient {
@@ -232,10 +280,14 @@ function dollarsOf(microUsd: bigint): string {
   return `${String(microUsd / MICRO_USD_PER_DOLLAR)}.${fraction}`;
 }
 
-function costByHand(usage: TokenUsage, price: DollarPrice): string {
+function microUsdCostByHand(usage: TokenUsage, price: DollarPrice): bigint {
   const numerator =
     BigInt(usage.input) * microUsdOf(price.input) + BigInt(usage.output) * microUsdOf(price.output);
-  return dollarsOf(divideHalfEven(numerator, TOKENS_PER_PRICE_UNIT));
+  return divideHalfEven(numerator, TOKENS_PER_PRICE_UNIT);
+}
+
+function costByHand(usage: TokenUsage, price: DollarPrice): string {
+  return dollarsOf(microUsdCostByHand(usage, price));
 }
 
 function priceOf(price: Price): DollarPrice {
@@ -324,6 +376,334 @@ async function listModels(sdk: OpenAI): Promise<StepOutcome<undefined>> {
   };
 }
 
+function demoRequestId(purpose: string): string {
+  return `ready-demo-${purpose}-${randomUUID()}`;
+}
+
+function streamRequest(alias: DemoAlias, includeUsage: boolean) {
+  return {
+    model: alias.name,
+    messages: [...DEMO_MESSAGES],
+    stream: true as const,
+    ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
+  };
+}
+
+function contentOf(chunk: ChatChunk): string {
+  return chunk.choices[0]?.delta.content ?? '';
+}
+
+async function streamChat(
+  sdk: OpenAI,
+  alias: DemoAlias,
+  includeUsage: boolean,
+): Promise<StreamedCall> {
+  const requestId = demoRequestId('stream');
+  const { data: stream, response } = await sdk.chat.completions
+    .create(streamRequest(alias, includeUsage), { headers: { [REQUEST_ID_HEADER]: requestId } })
+    .withResponse();
+  const chunks: ChatChunk[] = [];
+  for await (const chunk of stream) {
+    chunks.push(chunk);
+  }
+  return {
+    requestId,
+    provider: response.headers.get(PROVIDER_HEADER),
+    cost: response.headers.get(COST_HEADER),
+    contentType: response.headers.get(CONTENT_TYPE_HEADER),
+    chunks,
+    text: chunks.map(contentOf).join(''),
+  };
+}
+
+function finishReasonsOf(chunks: readonly ChatChunk[]): string[] {
+  return chunks.flatMap((chunk) =>
+    chunk.choices.flatMap((choice) =>
+      choice.finish_reason === null ? [] : [choice.finish_reason],
+    ),
+  );
+}
+
+function ensureOneCompletion(call: StreamedCall, alias: DemoAlias): string {
+  const [first] = call.chunks;
+  if (first === undefined) {
+    throw new DemoStepFailed('the stream ended without chunks');
+  }
+  const foreign = call.chunks.find(
+    (chunk) =>
+      chunk.id !== first.id || chunk.created !== first.created || chunk.model !== alias.model,
+  );
+  if (!first.id.startsWith(COMPLETION_ID_PREFIX) || foreign !== undefined) {
+    throw new DemoStepFailed(`chunks of more than one completion: ${JSON.stringify(foreign)}`);
+  }
+  if (first.choices[0]?.delta.role !== ASSISTANT_ROLE) {
+    throw new DemoStepFailed(`the first chunk has no assistant role: ${JSON.stringify(first)}`);
+  }
+  const finishReasons = finishReasonsOf(call.chunks);
+  const [finishReason = ''] = finishReasons;
+  if (finishReasons.length !== 1 || !FINISH_REASONS.includes(finishReason)) {
+    throw new DemoStepFailed(`expected one finish_reason, got ${JSON.stringify(finishReasons)}`);
+  }
+  return `${String(call.chunks.length)} chunks of ${first.id} (same id, created=${String(first.created)} and model=${first.model} in all, role first, finish_reason=${finishReason})`;
+}
+
+function ensureStreamHeaders(call: StreamedCall): string {
+  if (call.contentType?.startsWith(EVENT_STREAM_TYPE) !== true || call.provider !== MOCK_PROVIDER) {
+    throw new DemoStepFailed(
+      `unexpected stream headers: ${CONTENT_TYPE_HEADER}=${String(call.contentType)} ${PROVIDER_HEADER}=${String(call.provider)}`,
+    );
+  }
+  if (call.cost !== null) {
+    throw new DemoStepFailed(`a stream must not carry ${COST_HEADER}, got ${call.cost}`);
+  }
+  return `${CONTENT_TYPE_HEADER}=${call.contentType} ${PROVIDER_HEADER}=${call.provider}, no ${COST_HEADER}`;
+}
+
+function ensureNoUsage(call: StreamedCall): string {
+  if (call.chunks.some((chunk) => 'usage' in chunk)) {
+    throw new DemoStepFailed('a stream without include_usage must not carry usage');
+  }
+  return 'no chunk carries usage';
+}
+
+function usageChunkOf(call: StreamedCall): TokenUsage {
+  const last = call.chunks.at(-1);
+  if (last?.usage == null || last.choices.length > 0) {
+    throw new DemoStepFailed(`the last chunk is not the usage chunk: ${JSON.stringify(last)}`);
+  }
+  if (call.chunks.slice(0, -1).some((chunk) => chunk.usage !== null)) {
+    throw new DemoStepFailed('the chunks before the usage chunk must carry usage: null');
+  }
+  return { input: last.usage.prompt_tokens, output: last.usage.completion_tokens };
+}
+
+async function synchronousText(sdk: OpenAI, alias: DemoAlias): Promise<string> {
+  const completion = await sdk.chat.completions.create({
+    model: alias.name,
+    messages: [...DEMO_MESSAGES],
+  });
+  return completion.choices[0]?.message.content ?? '';
+}
+
+function ensureSameText(call: StreamedCall, synchronous: string): string {
+  if (call.text !== synchronous) {
+    throw new DemoStepFailed(
+      `the joined stream text ${JSON.stringify(call.text)} differs from the synchronous ${JSON.stringify(synchronous)}`,
+    );
+  }
+  return `joined text = synchronous text (${String(call.text.length)} characters)`;
+}
+
+async function streamWithoutUsage(
+  sdk: OpenAI,
+  alias: DemoAlias,
+): Promise<StepOutcome<StreamedCall>> {
+  const call = await streamChat(sdk, alias, false);
+  const details = [
+    ensureOneCompletion(call, alias),
+    ensureStreamHeaders(call),
+    ensureNoUsage(call),
+    ensureSameText(call, await synchronousText(sdk, alias)),
+  ];
+  return { value: call, detail: details.join('; ') };
+}
+
+async function streamWithUsage(
+  sdk: OpenAI,
+  alias: DemoAlias,
+): Promise<StepOutcome<{ call: StreamedCall; usage: TokenUsage }>> {
+  const call = await streamChat(sdk, alias, true);
+  const usage = usageChunkOf(call);
+  const details = [
+    ensureOneCompletion(call, alias),
+    `last chunk with choices: [] and usage ${String(usage.input)}+${String(usage.output)} tokens, usage: null before it`,
+    `cost by hand ${costByHand(usage, alias.price)} USD (= ${String(usage.input)}×${alias.price.input} + ${String(usage.output)}×${alias.price.output} per 1M, half-even), checked against the log next`,
+  ];
+  return { value: { call, usage }, detail: details.join('; ') };
+}
+
+function logEntriesOf(text: string): LogEntry[] {
+  return text.split('\n').flatMap((line) => {
+    const start = line.indexOf('{');
+    if (start < 0) {
+      return [];
+    }
+    try {
+      const parsed = logEntrySchema.safeParse(JSON.parse(line.slice(start)));
+      return parsed.success ? [parsed.data] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+async function waitForLogEntry(
+  readLog: () => Promise<string>,
+  matches: (entry: LogEntry) => boolean,
+  description: string,
+): Promise<LogEntry> {
+  for (let attempt = 0; attempt < LOG_POLL_ATTEMPTS; attempt += 1) {
+    const found = logEntriesOf(await readLog()).find(matches);
+    if (found !== undefined) {
+      return found;
+    }
+    await sleep(LOG_POLL_INTERVAL_MS);
+  }
+  throw new DemoStepFailed(`no log line ${description}`);
+}
+
+function gatewayLogReader(variable: string): () => Promise<string> {
+  const path = process.env[variable] ?? '';
+  return () => {
+    if (path === '') {
+      return Promise.reject(
+        new LogUnavailable(`${variable} is not set (the file that receives this gateway's stdout)`),
+      );
+    }
+    return readFile(path, 'utf8');
+  };
+}
+
+async function mockLog(): Promise<string> {
+  try {
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [COMPOSE_SCRIPT, 'logs', '--no-log-prefix', '--since', MOCK_LOG_WINDOW, MOCK_SERVICE],
+      { cwd: REPOSITORY_ROOT, maxBuffer: LOG_READ_MAX_BYTES },
+    );
+    return stdout;
+  } catch (error) {
+    throw new LogUnavailable(`docker compose logs ${MOCK_SERVICE} failed: ${errorName(error)}`);
+  }
+}
+
+function gatewayLine(requestId: string, message: string): (entry: LogEntry) => boolean {
+  return (entry) => entry.request_id === requestId && entry.msg === message;
+}
+
+async function streamCostInLog(
+  readLog: () => Promise<string>,
+  calls: readonly StreamedCall[],
+  usage: TokenUsage,
+  price: DollarPrice,
+): Promise<StepOutcome<undefined>> {
+  const expected = Number(microUsdCostByHand(usage, price));
+  const found: string[] = [];
+  for (const call of calls) {
+    const entry = await waitForLogEntry(
+      readLog,
+      gatewayLine(call.requestId, COMPLETED_MESSAGE),
+      `${COMPLETED_MESSAGE} for ${call.requestId}`,
+    );
+    const matches =
+      entry.stream === true &&
+      entry.cost_micro_usd === expected &&
+      entry.prompt_tokens === usage.input &&
+      entry.completion_tokens === usage.output;
+    if (!matches) {
+      throw new DemoStepFailed(`unexpected ${COMPLETED_MESSAGE} line: ${JSON.stringify(entry)}`);
+    }
+    found.push(
+      `${call.requestId} stream=true cost_micro_usd=${String(entry.cost_micro_usd)} time_to_first_token_ms=${String(entry.time_to_first_token_ms)} duration_ms=${String(entry.duration_ms)}`,
+    );
+  }
+  return {
+    value: undefined,
+    detail: `${found.join('; ')} (= ${String(expected)} µUSD by hand, with and without include_usage: the gateway always asks the provider for usage)`,
+  };
+}
+
+async function interruptStream(
+  sdk: OpenAI,
+  alias: DemoAlias,
+  abortAfterDeltas?: number,
+): Promise<InterruptedStream> {
+  const requestId = demoRequestId(abortAfterDeltas === undefined ? 'cut' : 'abort');
+  const sdkCall = new AbortController();
+  let deltas = 0;
+  try {
+    const stream = await sdk.chat.completions.create(streamRequest(alias, false), {
+      headers: { [REQUEST_ID_HEADER]: requestId },
+      signal: sdkCall.signal,
+    });
+    for await (const chunk of stream) {
+      deltas += contentOf(chunk) === '' ? 0 : 1;
+      if (deltas === abortAfterDeltas) {
+        sdkCall.abort();
+      }
+    }
+  } catch (error) {
+    return { requestId, deltas, error };
+  }
+  return { requestId, deltas, error: undefined };
+}
+
+async function streamCutMidway(sdk: OpenAI): Promise<StepOutcome<InterruptedStream>> {
+  const cut = await interruptStream(sdk, INTELIGENTE);
+  if (
+    !(cut.error instanceof APIError) ||
+    cut.error.code !== PROVIDER_ERROR_CODE ||
+    cut.deltas === 0
+  ) {
+    throw new DemoStepFailed(
+      `expected deltas and then an APIError ${PROVIDER_ERROR_CODE}, got ${String(cut.deltas)} deltas and ${errorName(cut.error)}`,
+    );
+  }
+  return {
+    value: cut,
+    detail: `${String(cut.deltas)} deltas, then ${cut.error.constructor.name} during the iteration: type=${String(cut.error.type)} code=${cut.error.code} message=${JSON.stringify(cut.error.message)} (no [DONE], no other completion mixed in)`,
+  };
+}
+
+async function streamAbortedByTheClient(sdk: OpenAI): Promise<StepOutcome<InterruptedStream>> {
+  const aborted = await interruptStream(sdk, INTELIGENTE, ABORT_AFTER_DELTAS);
+  const stoppedCleanly = aborted.error === undefined || aborted.error instanceof APIUserAbortError;
+  if (aborted.deltas !== ABORT_AFTER_DELTAS || !stoppedCleanly) {
+    throw new DemoStepFailed(
+      `expected to stop after ${String(ABORT_AFTER_DELTAS)} deltas, got ${String(aborted.deltas)} and ${errorName(aborted.error)}`,
+    );
+  }
+  const ending = aborted.error === undefined ? 'the iteration ended' : 'APIUserAbortError';
+  return {
+    value: aborted,
+    detail: `AbortController.abort() after ${String(aborted.deltas)} deltas, ${ending} (request ${aborted.requestId})`,
+  };
+}
+
+async function mockSawTheClientLeave(aborted: InterruptedStream): Promise<StepOutcome<undefined>> {
+  const entry = await waitForLogEntry(
+    mockLog,
+    (line) =>
+      line.client_request_id === aborted.requestId && line.msg === MOCK_CLIENT_CLOSED_MESSAGE,
+    `"${MOCK_CLIENT_CLOSED_MESSAGE}" for ${aborted.requestId}`,
+  );
+  return {
+    value: undefined,
+    detail: `mock: "${entry.msg}" client_request_id=${String(entry.client_request_id)} chunks_sent=${String(entry.chunks_sent)}`,
+  };
+}
+
+async function slowGatewayLoggedTheEnds(
+  cut: InterruptedStream,
+  aborted: InterruptedStream,
+): Promise<StepOutcome<undefined>> {
+  const readLog = gatewayLogReader(SLOW_GATEWAY_LOG_FILE_VARIABLE);
+  const failed = await waitForLogEntry(
+    readLog,
+    gatewayLine(cut.requestId, STREAM_FAILED_MESSAGE),
+    `${STREAM_FAILED_MESSAGE} for ${cut.requestId}`,
+  );
+  const cancelled = await waitForLogEntry(
+    readLog,
+    gatewayLine(aborted.requestId, CANCELLED_MESSAGE),
+    `${CANCELLED_MESSAGE} for ${aborted.requestId}`,
+  );
+  return {
+    value: undefined,
+    detail: `"${failed.msg}" failure_kind=${String(failed.failure_kind)} delivered_chunks=${String(failed.delivered_chunks)}; "${cancelled.msg}" (info) operation=${String(cancelled.operation)} delivered_chunks=${String(cancelled.delivered_chunks)}`,
+  };
+}
+
 async function completeChatWithUnknownModel(sdk: OpenAI): Promise<StepOutcome<undefined>> {
   try {
     await sdk.chat.completions.create({ model: NOT_AN_ALIAS, messages: [...DEMO_MESSAGES] });
@@ -400,6 +780,61 @@ async function step<TValue>(
   }
 }
 
+async function logStep(name: string, action: () => Promise<StepOutcome<undefined>>): Promise<void> {
+  try {
+    const { detail } = await action();
+    process.stdout.write(`PASS  ${name}: ${detail}\n`);
+  } catch (error) {
+    if (error instanceof LogUnavailable) {
+      process.stdout.write(`SKIP  ${name}: ${error.message}\n`);
+      return;
+    }
+    process.stdout.write(`FAIL  ${name}: ${errorName(error)}\n`);
+    throw new DemoAborted(name);
+  }
+}
+
+async function streamThroughTheGateway(sdk: OpenAI): Promise<void> {
+  const withoutUsage = await step(
+    `SDK stream with ${INTELIGENTE.name}, without include_usage`,
+    () => streamWithoutUsage(sdk, INTELIGENTE),
+  );
+  const withUsage = await step(`SDK stream with ${INTELIGENTE.name}, with include_usage`, () =>
+    streamWithUsage(sdk, INTELIGENTE),
+  );
+  await logStep('the gateway log prices both streams at their end', () =>
+    streamCostInLog(
+      gatewayLogReader(GATEWAY_LOG_FILE_VARIABLE),
+      [withoutUsage, withUsage.call],
+      withUsage.usage,
+      INTELIGENTE.price,
+    ),
+  );
+}
+
+async function streamThroughTheSlowGateway(slowGatewayUrl: string, apiKey: string): Promise<void> {
+  process.stdout.write(
+    `Slow gateway (MOCK_PROVIDER_BASE_URL in a cutting scenario) -> ${slowGatewayUrl}\n`,
+  );
+  const slowSdk = sdkWith(slowGatewayUrl, apiKey);
+  const cut = await step('SDK stream cut by the provider midway', () => streamCutMidway(slowSdk));
+  const aborted = await step('SDK aborts a stream with AbortController', () =>
+    streamAbortedByTheClient(slowSdk),
+  );
+  await logStep('the mock log shows the gateway closed the connection before the end', () =>
+    mockSawTheClientLeave(aborted),
+  );
+  await logStep('the slow gateway log tells the failure from the cancellation', () =>
+    slowGatewayLoggedTheEnds(cut, aborted),
+  );
+}
+
+function skipSlowGateway(): void {
+  process.stdout.write(
+    `SKIP  stream cut midway and cancellation: no second gateway URL (start one on another PORT with MOCK_PROVIDER_BASE_URL=${SLOW_SCENARIO_URL} and pass its URL as the second argument)\n`,
+  );
+}
+
 async function catalogAlias(admin: AdminClient, alias: DemoAlias): Promise<void> {
   await step(`admin puts alias ${alias.name} -> ${alias.provider}/${alias.model}`, () =>
     admin.putAlias(alias),
@@ -468,7 +903,11 @@ async function tryOpenAi(admin: AdminClient, sdk: OpenAI): Promise<void> {
   );
 }
 
-async function runDemo(gatewayUrl: string, adminKey: string): Promise<void> {
+async function runDemo(
+  gatewayUrl: string,
+  slowGatewayUrl: string | undefined,
+  adminKey: string,
+): Promise<void> {
   const admin = new AdminClient(gatewayUrl, adminKey);
   process.stdout.write(`Portunus gateway -> ${gatewayUrl}\n`);
 
@@ -511,13 +950,19 @@ async function runDemo(gatewayUrl: string, adminKey: string): Promise<void> {
     completeChatRefused(sdk),
   );
   await tryOpenAi(admin, sdk);
+  await streamThroughTheGateway(sdk);
+  if (slowGatewayUrl === undefined) {
+    skipSlowGateway();
+  } else {
+    await streamThroughTheSlowGateway(slowGatewayUrl, issued.key);
+  }
   await step('admin revokes the key', async () => {
     await admin.revokeKey(tenant.id, issued.id);
     return { value: undefined, detail: '204' };
   });
   await step('SDK models.list() with the revoked key', () => listModelsRefused(sdk));
   process.stdout.write(
-    'ready: rapido and inteligente served by different models with the right cost, a new price changed the next cost and kept the earlier one, embeddings priced, models listed\n',
+    'ready: rapido and inteligente served by different models with the right cost, a new price changed the next cost and kept the earlier one, embeddings priced, models listed, streams consumed by the SDK and priced at their end, a stream cut midway ends in a clean error and an aborted one closes the provider connection\n',
   );
 }
 
@@ -539,5 +984,7 @@ function reportAbort(error: unknown): void {
 }
 
 Promise.resolve()
-  .then(() => runDemo(process.argv[2] ?? DEFAULT_GATEWAY_URL, adminKeyFromEnvironment()))
+  .then(() =>
+    runDemo(process.argv[2] ?? DEFAULT_GATEWAY_URL, process.argv[3], adminKeyFromEnvironment()),
+  )
   .catch(reportAbort);
