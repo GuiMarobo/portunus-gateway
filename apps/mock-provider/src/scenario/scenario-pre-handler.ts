@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { mulberry32 } from '../chat/seeded-random';
 import { sendOpenAiError } from '../errors/openai-error';
 import type { RandomSource } from '../mock-app.factory';
+import { logClientClosed } from '../request-logging';
 import { type DelayRange, type Failure, parseScenario, type Scenario } from './scenario';
 import { waitUnlessClosed } from './wait-unless-closed';
 
@@ -52,6 +53,7 @@ export interface StreamPlan extends StreamPacing {
 export interface ScenarioPlan {
   readonly stream: StreamPlan;
   readonly completionTokens: number | undefined;
+  readonly omitsUsageChunk: boolean;
 }
 
 type StreamCutFailure = Extract<Failure, { readonly kind: 'stream-cut' }>;
@@ -91,6 +93,7 @@ export function scenarioHandling({
           shutdown,
         );
         if (!waited) {
+          logUnlessShuttingDown(request, shutdown);
           reply.hijack();
           return;
         }
@@ -98,7 +101,7 @@ export function scenarioHandling({
       const { failure } = scenario;
       const firedFailure = failure !== undefined && draw() < failure.rate ? failure : undefined;
       if (firedFailure?.kind === 'timeout') {
-        await hangUntilCeiling(reply, maxDelayMs, shutdown);
+        await hangUntilCeiling(request, reply, maxDelayMs, shutdown);
         return;
       }
       if (firedFailure !== undefined && firedFailure.kind !== 'stream-cut') {
@@ -124,6 +127,7 @@ function planFrom(
 ): ScenarioPlan {
   return {
     completionTokens: scenario.tokens,
+    omitsUsageChunk: scenario.usage === 'omit',
     stream: {
       ttfbMs: scenario.ttfb === undefined ? NO_DELAY_MS : pickDelayMs(scenario.ttfb, draw),
       chunkDelayMs: scenario.chunkDelayMs ?? NO_DELAY_MS,
@@ -231,7 +235,14 @@ function sendStreamCutWithoutStream(reply: FastifyReply): FastifyReply {
   });
 }
 
+function logUnlessShuttingDown(request: FastifyRequest, shutdown: AbortSignal): void {
+  if (!shutdown.aborted) {
+    logClientClosed(request);
+  }
+}
+
 async function hangUntilCeiling(
+  request: FastifyRequest,
   reply: FastifyReply,
   maxDelayMs: number,
   shutdown: AbortSignal,
@@ -239,7 +250,9 @@ async function hangUntilCeiling(
   reply.hijack();
   if (await waitUnlessClosed(reply.raw, maxDelayMs, shutdown)) {
     reply.raw.destroy();
+    return;
   }
+  logUnlessShuttingDown(request, shutdown);
 }
 
 function sendRateLimitError(reply: FastifyReply, retryAfterSeconds: number): FastifyReply {

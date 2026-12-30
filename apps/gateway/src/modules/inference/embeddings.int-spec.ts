@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../app.factory';
 import { FixedClock } from '../../testing/fixed-clock';
 import { MemoryLogDestination } from '../../testing/memory-log-destination';
-import { mockProviderBaseUrl } from '../../testing/mock-provider';
+import { mockProviderBaseUrl, waitForMockProviderLogEntry } from '../../testing/mock-provider';
 import { TEST_ADMIN_API_KEY } from '../../testing/test-environment';
 import {
   startTestInfrastructure,
@@ -36,6 +36,9 @@ const INFO_LEVEL = 30;
 const ERROR_LEVEL = 50;
 const FINISHED_REQUEST_MESSAGES = ['"msg":"request completed"', '"msg":"request errored"'];
 const SHORT_PROVIDER_TIMEOUT_MS = '200';
+const SLOW_SCENARIO = 'latency=20000';
+const SDK_ABORT_AFTER_MS = 500;
+const MOCK_CLIENT_CLOSED_MESSAGE = 'client closed the connection before the response finished';
 
 const PROVIDER_ERROR = {
   message: 'The model provider failed to process your request.',
@@ -248,6 +251,12 @@ describe('POST /v1/embeddings', () => {
     for (const vector of base64Vectors) {
       expect(allLines).not.toContain(vector);
     }
+    expect(
+      logs
+        .entries()
+        .filter((entry) => entry.request_id === requestId)
+        .map((entry) => entry.msg),
+    ).not.toContain('inference cancelled');
   });
 
   it.each<[string, () => string, RawEnvironment, number, typeof PROVIDER_ERROR]>([
@@ -286,6 +295,43 @@ describe('POST /v1/embeddings', () => {
       });
     },
   );
+
+  it('aborts the provider call and logs a cancellation without errors when the SDK aborts an embeddings call', async () => {
+    const requestId = `cancelled-${randomUUID()}`;
+    await withGateway(mockProviderBaseUrl(SLOW_SCENARIO), {}, async (client) => {
+      const error = await rejectionOf(
+        client.embeddings.create(
+          { model: EMBEDDINGS_ALIAS, input: INPUTS },
+          {
+            headers: { 'x-request-id': requestId },
+            signal: AbortSignal.timeout(SDK_ABORT_AFTER_MS),
+          },
+        ),
+      );
+
+      expect(error).toBeInstanceOf(OpenAI.APIUserAbortError);
+      expect(
+        await waitForMockProviderLogEntry(
+          (line) => line.includes(requestId) && line.includes(MOCK_CLIENT_CLOSED_MESSAGE),
+        ),
+      ).toMatchObject({ client_request_id: requestId });
+      await logs.waitForLine(
+        (line) => line.includes(requestId) && line.includes('"msg":"inference cancelled"'),
+      );
+    });
+
+    const entries = logs.entries().filter((entry) => entry.request_id === requestId);
+    expect(entries.filter((entry) => entry.msg === 'inference cancelled')).toEqual([
+      expect.objectContaining({
+        level: INFO_LEVEL,
+        operation: 'embeddings',
+        alias: EMBEDDINGS_ALIAS,
+        duration_ms: expect.any(Number) as number,
+      }),
+    ]);
+    expect(entries.filter((entry) => Number(entry.level) > INFO_LEVEL)).toEqual([]);
+    expect(logs.lines().join('\n')).not.toContain(INPUT_MARKER);
+  });
 
   describe('with a provider that answers fewer vectors than inputs', () => {
     let provider: Server | undefined;

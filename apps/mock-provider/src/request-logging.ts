@@ -6,6 +6,7 @@ import {
 } from 'fastify';
 import type { LogDestination } from './mock-app.factory';
 import type { MockConfig } from './mock-config';
+import { REQUEST_ID_HEADER } from './request-id';
 
 const CREDENTIAL_HEADER_PATHS = [
   'req.headers.authorization',
@@ -15,6 +16,7 @@ const CREDENTIAL_HEADER_PATHS = [
 const QUERY_STRING_SEPARATOR = '?';
 const COMPLETED_REQUEST_MESSAGE = 'request completed';
 const ERRORED_REQUEST_MESSAGE = 'request errored';
+const CLIENT_CLOSED_MESSAGE = 'client closed the connection before the response finished';
 
 export class SingleLineRequestLogController extends LogController {
   override incomingRequest(): void {
@@ -33,6 +35,13 @@ export class SingleLineRequestLogController extends LogController {
     }
     reply.log.info(entry, COMPLETED_REQUEST_MESSAGE);
   }
+}
+
+export function logClientClosed(request: FastifyRequest, chunksSent?: number): void {
+  request.log.info(
+    { client_request_id: request.headers[REQUEST_ID_HEADER], chunks_sent: chunksSent },
+    CLIENT_CLOSED_MESSAGE,
+  );
 }
 
 export function loggerOptions(

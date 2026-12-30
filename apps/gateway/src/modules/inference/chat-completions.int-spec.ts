@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../app.factory';
 import { FixedClock } from '../../testing/fixed-clock';
 import { MemoryLogDestination } from '../../testing/memory-log-destination';
-import { mockProviderBaseUrl } from '../../testing/mock-provider';
+import { mockProviderBaseUrl, waitForMockProviderLogEntry } from '../../testing/mock-provider';
 import { SettableClock } from '../../testing/settable-clock';
 import { TEST_ADMIN_API_KEY, UNREACHABLE_PROVIDER_BASE_URL } from '../../testing/test-environment';
 import {
@@ -16,6 +16,7 @@ import {
 import { calculateCost } from '../pricing/domain/cost';
 import { findEffectivePrice } from '../pricing/domain/effective-price';
 import { PRICE_CATALOG, type PriceCatalog } from '../pricing/domain/price-catalog';
+import { StreamChatUseCase } from './application/stream-chat.use-case';
 import type { LlmProvider } from '../providers/domain/llm-provider';
 import { PROVIDER_REGISTRY, type ProviderRegistry } from '../providers/domain/provider-registry';
 
@@ -36,8 +37,25 @@ const INFO_LEVEL = 30;
 const WARN_LEVEL = 40;
 const ERROR_LEVEL = 50;
 const MOCK_REQUEST_ID = /^req_/;
-const FINISHED_REQUEST_MESSAGES = ['"msg":"request completed"', '"msg":"request errored"'];
+const FINISHED_REQUEST_MESSAGES = [
+  '"msg":"inference completed"',
+  '"msg":"inference stream failed"',
+  '"msg":"inference cancelled"',
+  '"msg":"request completed"',
+  '"msg":"request errored"',
+];
 const SHORT_PROVIDER_TIMEOUT_MS = '200';
+const SLOW_SCENARIO = 'latency=20000';
+const SLOW_FIRST_CHUNK_SCENARIO = 'ttfb=20000';
+const SLOW_CHUNKS_SCENARIO = 'chunk-delay=5000';
+const STEADY_CHUNKS_SCENARIO = 'chunk-delay=100';
+const SHORT_STREAM_IDLE_TIMEOUT_MS = '600';
+const SDK_ABORT_AFTER_MS = 500;
+const SDK_ABORT_AFTER_DELTAS = 2;
+const USAGE_OMITTED_SCENARIO = 'usage=omit';
+const STREAM_CUT_AFTER_CHUNKS = 3;
+const STREAM_CUT_SCENARIO = `error=stream-cut;cut-after=${String(STREAM_CUT_AFTER_CHUNKS)}`;
+const MOCK_CLIENT_CLOSED_MESSAGE = 'client closed the connection before the response finished';
 const PROMPT_MARKER = 'PROMPT-MARKER-07c1';
 const LOW_BODY_LIMIT_BYTES = 2048;
 const MOCK_LATENCY_MS = 1000;
@@ -236,6 +254,30 @@ describe('POST /v1/chat/completions', () => {
       throw new Error('test infrastructure did not start');
     }
     return infrastructure.environment(overrides);
+  }
+
+  async function withGateway(
+    providerBaseUrl: string,
+    use: (client: OpenAI, gateway: NestFastifyApplication) => Promise<void>,
+    overrides: RawEnvironment = {},
+  ): Promise<void> {
+    const gateway = await createApp(
+      environmentWith({ MOCK_PROVIDER_BASE_URL: providerBaseUrl, ...overrides }),
+      logs,
+    );
+    try {
+      await gateway.listen(EPHEMERAL_PORT, LOOPBACK);
+      await use(
+        new OpenAI({
+          baseURL: `${await gateway.getUrl()}/v1`,
+          apiKey: tenantKey,
+          maxRetries: 0,
+        }),
+        gateway,
+      );
+    } finally {
+      await gateway.close();
+    }
   }
 
   function sdk(apiKey: string = tenantKey): OpenAI {
@@ -484,6 +526,10 @@ describe('POST /v1/chat/completions', () => {
       .filter((entry) => entry.level === level && entry.request_id === requestId);
   }
 
+  function completionEntriesOf(requestId: string): Record<string, unknown>[] {
+    return entriesOf(requestId, INFO_LEVEL).filter((entry) => entry.msg === 'inference completed');
+  }
+
   async function allLinesOf(requestId: string): Promise<string> {
     await logs.waitForLine(
       (line) =>
@@ -515,6 +561,7 @@ describe('POST /v1/chat/completions', () => {
         provider: 'mock',
         model: 'mock-small',
         status: 200,
+        stream: false,
         duration_ms: expect.any(Number) as number,
         prompt_tokens: completion.usage?.prompt_tokens,
         completion_tokens: MOCK_DEFAULT_COMPLETION_TOKENS,
@@ -523,11 +570,374 @@ describe('POST /v1/chat/completions', () => {
       }),
     ]);
     expect(completionEntries[0]?.provider_request_id).not.toBe(requestId);
+    expect(completionEntries[0]).not.toHaveProperty('time_to_first_token_ms');
     const answer = completion.choices[0]?.message.content ?? '';
     expect(answer).toMatch(/\S/);
     const allLines = await allLinesOf(requestId);
     expect(allLines).not.toContain(PROMPT_MARKER);
     expect(allLines).not.toContain(answer);
+    expect(entriesOf(requestId, INFO_LEVEL).map((entry) => entry.msg)).not.toContain(
+      'inference cancelled',
+    );
+  });
+
+  it('streams to the official SDK the same text as the synchronous call, in chunks of one identified completion', async () => {
+    const requestId = `streamed-${randomUUID()}`;
+    const request = { ...MARKED_REQUEST, model: PRICED_ALIAS };
+    const synchronous = await sdk().chat.completions.create(request);
+
+    const { data: stream, response } = await sdk()
+      .chat.completions.create(
+        { ...request, stream: true },
+        { headers: { 'x-request-id': requestId } },
+      )
+      .withResponse();
+    const chunks: OpenAI.ChatCompletionChunk[] = [];
+    for await (const chunk of stream) {
+      chunks.push(chunk);
+    }
+
+    const text = chunks.map((chunk) => chunk.choices[0]?.delta.content ?? '').join('');
+    expect(text).toMatch(/\S/);
+    expect(text).toBe(synchronous.choices[0]?.message.content);
+    const [first] = chunks;
+    expect(first?.id).toMatch(COMPLETION_ID);
+    expect(chunks.length).toBeGreaterThan(3);
+    for (const chunk of chunks) {
+      expect(chunk).toMatchObject({
+        id: first?.id,
+        object: 'chat.completion.chunk',
+        created: NOW_UNIX_SECONDS,
+        model: 'mock-small',
+      });
+      expect(chunk).not.toHaveProperty('usage');
+    }
+    expect(first?.choices[0]?.delta).toEqual({ role: 'assistant', content: '' });
+    expect(chunks.at(-1)?.choices).toEqual([{ index: 0, delta: {}, finish_reason: 'stop' }]);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('text/event-stream; charset=utf-8');
+    expect(response.headers.get('cache-control')).toBe('no-cache');
+    expect(response.headers.get('x-accel-buffering')).toBe('no');
+    expect(response.headers.get('x-request-id')).toBe(requestId);
+    expect(response.headers.get(GATEWAY_PROVIDER_HEADER)).toBe('mock');
+    expect(response.headers.get(GATEWAY_COST_HEADER)).toBeNull();
+
+    const allLines = await allLinesOf(requestId);
+    expect(allLines).not.toContain(PROMPT_MARKER);
+    expect(allLines).not.toContain(text);
+    expect(allLines).not.toContain('chat.completion.chunk');
+  });
+
+  it('ends the stream with the usage of the synchronous call when the official SDK asks for include_usage, after choice chunks with usage null', async () => {
+    const request = { ...MARKED_REQUEST, model: PRICED_ALIAS };
+    const synchronous = await sdk().chat.completions.create(request);
+
+    const stream = await sdk().chat.completions.create({
+      ...request,
+      stream: true,
+      stream_options: { include_usage: true },
+    });
+    const chunks: OpenAI.ChatCompletionChunk[] = [];
+    for await (const chunk of stream) {
+      chunks.push(chunk);
+    }
+
+    const usageChunk = chunks.at(-1);
+    expect(usageChunk?.choices).toEqual([]);
+    expect(usageChunk?.usage).toEqual(synchronous.usage);
+    const choiceChunks = chunks.slice(0, -1);
+    expect(choiceChunks.length).toBeGreaterThan(3);
+    for (const chunk of choiceChunks) {
+      expect(chunk.choices).toHaveLength(1);
+      expect(chunk.usage).toBeNull();
+    }
+  });
+
+  it('logs one streamed completion with the tokens and the integer micro-USD cost of the same synchronous call', async () => {
+    const synchronousId = `cost-synchronous-${randomUUID()}`;
+    const streamedId = `cost-streamed-${randomUUID()}`;
+    const request = { ...MINIMAL_REQUEST, model: PRICED_ALIAS };
+    const synchronous = await sdk().chat.completions.create(request, {
+      headers: { 'x-request-id': synchronousId },
+    });
+
+    const stream = await sdk().chat.completions.create(
+      { ...request, stream: true },
+      { headers: { 'x-request-id': streamedId } },
+    );
+    for await (const chunk of stream) {
+      expect(chunk.object).toBe('chat.completion.chunk');
+    }
+    await allLinesOf(streamedId);
+
+    const [synchronousEntry] = completionEntriesOf(synchronousId);
+    const streamedEntries = completionEntriesOf(streamedId);
+    expect(streamedEntries).toEqual([
+      expect.objectContaining({
+        operation: 'chat-stream',
+        alias: PRICED_ALIAS,
+        provider: 'mock',
+        model: 'mock-small',
+        status: 200,
+        stream: true,
+        duration_ms: expect.any(Number) as number,
+        time_to_first_token_ms: expect.any(Number) as number,
+        prompt_tokens: synchronous.usage?.prompt_tokens,
+        completion_tokens: synchronous.usage?.completion_tokens,
+        provider_request_id: expect.stringMatching(MOCK_REQUEST_ID) as string,
+        cost_micro_usd: microUsdByHand(synchronous.usage, ONE_AND_TWO_DOLLARS_PER_MILLION),
+      }),
+    ]);
+    expect(streamedEntries[0]?.cost_micro_usd).toBe(synchronousEntry?.cost_micro_usd);
+    expect(Number.isInteger(streamedEntries[0]?.cost_micro_usd)).toBe(true);
+    expect(streamedEntries[0]?.time_to_first_token_ms).toBeLessThanOrEqual(
+      streamedEntries[0]?.duration_ms as number,
+    );
+  });
+
+  it('serves the whole stream when the provider omits the usage, warning and logging unknown tokens and cost without prompt or deltas', async () => {
+    const requestId = `usage-omitted-${randomUUID()}`;
+
+    await withGateway(mockProviderBaseUrl(USAGE_OMITTED_SCENARIO), async (client) => {
+      const stream = await client.chat.completions.create(
+        {
+          ...MARKED_REQUEST,
+          model: PRICED_ALIAS,
+          stream: true,
+          stream_options: { include_usage: true },
+        },
+        { headers: { 'x-request-id': requestId } },
+      );
+      const chunks: OpenAI.ChatCompletionChunk[] = [];
+      for await (const chunk of stream) {
+        chunks.push(chunk);
+      }
+      const allLines = await allLinesOf(requestId);
+
+      const text = chunks.map((chunk) => chunk.choices[0]?.delta.content ?? '').join('');
+      expect(text).toMatch(/\S/);
+      expect(chunks.at(-1)?.choices).toEqual([{ index: 0, delta: {}, finish_reason: 'stop' }]);
+      expect(entriesOf(requestId, WARN_LEVEL)).toMatchObject([
+        { msg: 'stream usage missing', provider: 'mock', model: 'mock-small' },
+      ]);
+      expect(completionEntriesOf(requestId)).toMatchObject([
+        { stream: true, prompt_tokens: null, completion_tokens: null, cost_micro_usd: null },
+      ]);
+      expect(allLines).not.toContain(PROMPT_MARKER);
+      expect(allLines).not.toContain(text);
+    });
+  });
+
+  it('delivers the first deltas and then an OpenAI APIError when the provider cuts the stream in the middle, logging the stream failure without content nor a completion', async () => {
+    const requestId = `stream-cut-${randomUUID()}`;
+
+    await withGateway(mockProviderBaseUrl(STREAM_CUT_SCENARIO), async (client) => {
+      const stream = await client.chat.completions.create(
+        { ...MARKED_REQUEST, model: PRICED_ALIAS, stream: true },
+        { headers: { 'x-request-id': requestId } },
+      );
+      const deltas: string[] = [];
+
+      const error = await (async () => {
+        for await (const chunk of stream) {
+          deltas.push(chunk.choices[0]?.delta.content ?? '');
+        }
+      })().then(
+        () => undefined,
+        (rejection: unknown) => rejection,
+      );
+      const allLines = await allLinesOf(requestId);
+
+      expect(error).toBeInstanceOf(OpenAI.APIError);
+      expect(error).toMatchObject({ code: 'provider_error', message: PROVIDER_ERROR.message });
+      const text = deltas.join('');
+      expect(deltas.filter((delta) => delta !== '')).toHaveLength(STREAM_CUT_AFTER_CHUNKS);
+      expect(entriesOf(requestId, ERROR_LEVEL)).toEqual([
+        expect.objectContaining({
+          msg: 'inference stream failed',
+          operation: 'chat-stream',
+          alias: PRICED_ALIAS,
+          provider: 'mock',
+          model: 'mock-small',
+          failure_kind: 'network',
+          duration_ms: expect.any(Number) as number,
+          delivered_chunks: STREAM_CUT_AFTER_CHUNKS,
+          provider_request_id: expect.stringMatching(MOCK_REQUEST_ID) as string,
+        }),
+      ]);
+      expect(completionEntriesOf(requestId)).toEqual([]);
+      expect(allLines).not.toContain(PROMPT_MARKER);
+      expect(allLines).not.toContain(text);
+    });
+  });
+
+  it('delivers the first chunk and then an OpenAI APIError provider_timeout when the provider goes idle past the limit, closing the provider connection', async () => {
+    const requestId = `stream-idle-${randomUUID()}`;
+
+    await withGateway(
+      mockProviderBaseUrl(SLOW_CHUNKS_SCENARIO),
+      async (client) => {
+        const stream = await client.chat.completions.create(
+          { ...MARKED_REQUEST, model: PRICED_ALIAS, stream: true },
+          { headers: { 'x-request-id': requestId } },
+        );
+        const chunks: OpenAI.ChatCompletionChunk[] = [];
+
+        const error = await (async () => {
+          for await (const chunk of stream) {
+            chunks.push(chunk);
+          }
+        })().then(
+          () => undefined,
+          (rejection: unknown) => rejection,
+        );
+        await allLinesOf(requestId);
+
+        expect(error).toBeInstanceOf(OpenAI.APIError);
+        expect(error).toMatchObject({
+          code: 'provider_timeout',
+          message: PROVIDER_TIMEOUT.message,
+        });
+        expect(chunks.map((chunk) => chunk.choices[0]?.delta)).toEqual([
+          { role: 'assistant', content: '' },
+        ]);
+        expect(entriesOf(requestId, ERROR_LEVEL)).toEqual([
+          expect.objectContaining({
+            msg: 'inference stream failed',
+            failure_kind: 'timeout',
+            delivered_chunks: 0,
+          }),
+        ]);
+        expect(
+          await waitForMockProviderLogEntry(
+            (line) => line.includes(requestId) && line.includes(MOCK_CLIENT_CLOSED_MESSAGE),
+          ),
+        ).toMatchObject({ client_request_id: requestId });
+      },
+      { PROVIDER_STREAM_IDLE_TIMEOUT_MS: SHORT_STREAM_IDLE_TIMEOUT_MS },
+    );
+  });
+
+  it('serves a whole stream whose events keep coming within the idle limit, even when it outlasts the first-event timeout', async () => {
+    await withGateway(
+      mockProviderBaseUrl(STEADY_CHUNKS_SCENARIO),
+      async (client) => {
+        const startedAt = performance.now();
+        const stream = await client.chat.completions.create({
+          ...MINIMAL_REQUEST,
+          model: PRICED_ALIAS,
+          stream: true,
+        });
+        const chunks: OpenAI.ChatCompletionChunk[] = [];
+        for await (const chunk of stream) {
+          chunks.push(chunk);
+        }
+
+        expect(performance.now() - startedAt).toBeGreaterThan(Number(SHORT_STREAM_IDLE_TIMEOUT_MS));
+        expect(chunks.at(-1)?.choices).toEqual([{ index: 0, delta: {}, finish_reason: 'stop' }]);
+      },
+      {
+        PROVIDER_TIMEOUT_MS: SHORT_PROVIDER_TIMEOUT_MS,
+        PROVIDER_STREAM_IDLE_TIMEOUT_MS: SHORT_STREAM_IDLE_TIMEOUT_MS,
+      },
+    );
+  });
+
+  it('answers stream_options sent without stream: true with a BadRequestError pointing to stream_options', async () => {
+    const error = await sdk()
+      .chat.completions.create({
+        ...MINIMAL_REQUEST,
+        model: PRICED_ALIAS,
+        stream_options: { include_usage: true },
+      })
+      .then(
+        () => undefined,
+        (rejection: unknown) => rejection,
+      );
+
+    expect(error).toBeInstanceOf(OpenAI.BadRequestError);
+    expect(error).toMatchObject({ status: 400, param: 'stream_options', code: 'invalid_value' });
+  });
+
+  it.each<
+    [
+      string,
+      string | undefined,
+      object,
+      new (...args: never[]) => InstanceType<typeof OpenAI.APIError>,
+      object,
+    ]
+  >([
+    [
+      'an unknown alias',
+      undefined,
+      { model: NOT_AN_ALIAS },
+      OpenAI.NotFoundError,
+      { status: 404, error: MODEL_NOT_FOUND },
+    ],
+    [
+      'an invalid body',
+      undefined,
+      { temperature: 9 },
+      OpenAI.BadRequestError,
+      { status: 400, param: 'temperature' },
+    ],
+    [
+      'a provider 500',
+      'error=500',
+      {},
+      OpenAI.InternalServerError,
+      { status: 502, error: PROVIDER_ERROR },
+    ],
+    [
+      'a provider that starts later than the timeout',
+      SLOW_FIRST_CHUNK_SCENARIO,
+      {},
+      OpenAI.InternalServerError,
+      { status: 504, error: PROVIDER_TIMEOUT },
+    ],
+  ])(
+    'answers a streamed request that fails before the first byte with a JSON error on %s',
+    async (_case, scenario, fields, errorClass, expectedError) => {
+      await withGateway(
+        mockProviderBaseUrl(scenario),
+        async (client) => {
+          const error = await client.chat.completions
+            .create({ ...MINIMAL_REQUEST, model: PRICED_ALIAS, ...fields, stream: true })
+            .then(
+              () => undefined,
+              (rejection: unknown) => rejection,
+            );
+
+          expect(error).toBeInstanceOf(errorClass);
+          expect(error).toMatchObject(expectedError);
+          const { headers } = error as { headers: Headers };
+          expect(headers.get('content-type')).toContain('application/json');
+        },
+        { PROVIDER_TIMEOUT_MS: SHORT_PROVIDER_TIMEOUT_MS },
+      );
+    },
+  );
+
+  it('closes the provider connection when an open stream is closed before its first event is read', async () => {
+    const requestId = `unread-${randomUUID()}`;
+    await withGateway(mockProviderBaseUrl(SLOW_CHUNKS_SCENARIO), async (_client, gateway) => {
+      const stream = await gateway.get(StreamChatUseCase, { strict: false }).execute({
+        tenant: { tenantId, apiKeyId: randomUUID(), keyPrefix: 'ptn_01234567' },
+        requestId,
+        request: { ...MINIMAL_REQUEST, model: PRICED_ALIAS },
+        signal: new AbortController().signal,
+      });
+
+      stream.close();
+
+      expect(
+        await waitForMockProviderLogEntry(
+          (line) => line.includes(requestId) && line.includes(MOCK_CLIENT_CLOSED_MESSAGE),
+        ),
+      ).toMatchObject({ client_request_id: requestId });
+    });
   });
 
   it('keeps the prompt out of the log when the request fails validation', async () => {
@@ -589,15 +999,6 @@ describe('POST /v1/chat/completions', () => {
         message: 'Unrecognized request argument supplied: logprobs',
         param: 'logprobs',
         code: 'unknown_parameter',
-      },
-    ],
-    [
-      'stream: true',
-      { ...MINIMAL_REQUEST, stream: true },
-      {
-        message: 'Streaming is not supported yet. Set stream to false.',
-        param: 'stream',
-        code: 'unsupported_parameter',
       },
     ],
   ])('rejects %s with an OpenAI BadRequestError', async (_case, body, expectedError) => {
@@ -747,6 +1148,94 @@ describe('POST /v1/chat/completions', () => {
 
       expect(result.status).toBe(413);
       expect(result.body).toEqual(BODY_TOO_LARGE);
+    });
+  });
+
+  async function cancellationLogsOf(requestId: string): Promise<Record<string, unknown>[]> {
+    expect(
+      await waitForMockProviderLogEntry(
+        (line) => line.includes(requestId) && line.includes(MOCK_CLIENT_CLOSED_MESSAGE),
+      ),
+    ).toMatchObject({ client_request_id: requestId });
+    await logs.waitForLine(
+      (line) => line.includes(requestId) && line.includes('"msg":"inference cancelled"'),
+    );
+    const entries = logs.entries().filter((entry) => entry.request_id === requestId);
+    expect(entries.filter((entry) => Number(entry.level) > INFO_LEVEL)).toEqual([]);
+    expect(logs.lines().join('\n')).not.toContain(PROMPT_MARKER);
+    return entries.filter((entry) => entry.msg === 'inference cancelled');
+  }
+
+  it.each<[string, string, boolean, object]>([
+    ['a synchronous chat', SLOW_SCENARIO, false, { operation: 'chat' }],
+    [
+      'a stream before its first event',
+      SLOW_FIRST_CHUNK_SCENARIO,
+      true,
+      { operation: 'chat-stream', delivered_chunks: 0 },
+    ],
+  ])(
+    'aborts the provider call and logs a cancellation without errors when the SDK aborts %s',
+    async (_case, scenario, stream, cancellation) => {
+      const requestId = `cancelled-${randomUUID()}`;
+      await withGateway(mockProviderBaseUrl(scenario), async (client) => {
+        const error = await client.chat.completions
+          .create(
+            { ...MARKED_REQUEST, model: PRICED_ALIAS, stream },
+            {
+              headers: { 'x-request-id': requestId },
+              signal: AbortSignal.timeout(SDK_ABORT_AFTER_MS),
+            },
+          )
+          .then(
+            () => undefined,
+            (rejection: unknown) => rejection,
+          );
+
+        expect(error).toBeInstanceOf(OpenAI.APIUserAbortError);
+        expect(await cancellationLogsOf(requestId)).toEqual([
+          expect.objectContaining({
+            level: INFO_LEVEL,
+            alias: PRICED_ALIAS,
+            duration_ms: expect.any(Number) as number,
+            ...cancellation,
+          }),
+        ]);
+      });
+    },
+  );
+
+  it('closes the provider connection and logs a cancellation with the chunks delivered, without errors nor deltas, when the SDK aborts a stream in the middle', async () => {
+    const requestId = `stream-cancelled-${randomUUID()}`;
+    await withGateway(mockProviderBaseUrl(STEADY_CHUNKS_SCENARIO), async (client) => {
+      const sdkCall = new AbortController();
+      const stream = await client.chat.completions.create(
+        { ...MARKED_REQUEST, model: PRICED_ALIAS, stream: true },
+        { headers: { 'x-request-id': requestId }, signal: sdkCall.signal },
+      );
+      const deltas: string[] = [];
+
+      for await (const chunk of stream) {
+        const content = chunk.choices[0]?.delta.content ?? '';
+        if (content !== '') {
+          deltas.push(content);
+        }
+        if (deltas.length === SDK_ABORT_AFTER_DELTAS) {
+          sdkCall.abort();
+        }
+      }
+
+      expect(deltas).toHaveLength(SDK_ABORT_AFTER_DELTAS);
+      expect(await cancellationLogsOf(requestId)).toEqual([
+        expect.objectContaining({
+          level: INFO_LEVEL,
+          operation: 'chat-stream',
+          alias: PRICED_ALIAS,
+          duration_ms: expect.any(Number) as number,
+          delivered_chunks: SDK_ABORT_AFTER_DELTAS,
+        }),
+      ]);
+      expect(logs.lines().join('\n')).not.toContain(deltas.join(''));
     });
   });
 

@@ -118,13 +118,7 @@ describe('chat completion request schema', () => {
   });
 
   it.each([
-    ['streaming is requested', true, 'unsupported_parameter'],
-    ['stream is not a boolean', 'true', null],
-  ])('rejects stream when %s', (_description, stream, code) => {
-    expectRejection(withField('stream', stream), 'stream', code);
-  });
-
-  it.each([
+    ['stream', 'true'],
     ['temperature', '1'],
     ['temperature', -0.0001],
     ['temperature', 2.0001],
@@ -153,6 +147,7 @@ describe('chat completion request schema', () => {
   });
 
   it.each([
+    ['stream', true],
     ['temperature', 0],
     ['temperature', 2],
     ['top_p', 0],
@@ -235,5 +230,47 @@ describe('toChatRequest', () => {
       frequencyPenalty: -0.5,
       user: 'end-user-42',
     });
+  });
+});
+
+describe('stream_options', () => {
+  const streamedRequest = { ...minimalRequest, stream: true };
+
+  it.each([
+    ['include_usage true', { ...streamedRequest, stream_options: { include_usage: true } }],
+    ['include_usage false', { ...streamedRequest, stream_options: { include_usage: false } }],
+    ['include_usage null', { ...streamedRequest, stream_options: { include_usage: null } }],
+    ['stream_options null without stream', withField('stream_options', null)],
+  ])('accepts %s', (_description, body) => {
+    expect(accepted(body)).toEqual(body);
+  });
+
+  it.each([
+    [
+      'an unknown field inside it',
+      { ...streamedRequest, stream_options: { include_usage: true, foo: 1 } },
+      'stream_options.foo',
+      'unknown_parameter',
+    ],
+    [
+      'a non-boolean include_usage',
+      { ...streamedRequest, stream_options: { include_usage: 'yes' } },
+      'stream_options.include_usage',
+      null,
+    ],
+  ])('rejects stream_options with %s', (_description, body, param, code) => {
+    expectRejection(body, param, code);
+  });
+
+  it.each([
+    ['stream false', withField('stream', false)],
+    ['stream null', withField('stream', null)],
+    ['no stream', minimalRequest],
+  ])('rejects stream_options sent with %s, pointing to stream_options', (_description, body) => {
+    expectRejection(
+      { ...body, stream_options: { include_usage: true } },
+      'stream_options',
+      'invalid_value',
+    );
   });
 });

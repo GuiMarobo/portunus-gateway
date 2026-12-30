@@ -31,6 +31,7 @@ describe('mock scenario parser', () => {
       { failure: { kind: 'stream-cut', rate: 1, cutAfterChunks: 2 } },
     ],
     ['a timeout', 'error=timeout', { failure: { kind: 'timeout', rate: 1 } }],
+    ['a stream that omits its usage chunk', 'usage=omit', { usage: 'omit' }],
     ['spaces and a trailing separator', ' latency = 5 ; ', { latency: { min: 5, max: 5 } }],
   ])('reads %s', (_case, raw, scenario) => {
     expect(parseScenario(raw, LIMITS)).toEqual({ ok: true, scenario });
@@ -41,7 +42,7 @@ describe('mock scenario parser', () => {
       'an unknown key',
       'banana=1',
       [
-        'unknown key; allowed keys are latency, ttfb, chunk-delay, tokens, error, error-rate, retry-after, cut-after, seed',
+        'unknown key; allowed keys are latency, ttfb, chunk-delay, tokens, usage, error, error-rate, retry-after, cut-after, seed',
       ],
     ],
     ['an entry without a value', 'latency', ['entry 1 is not in key=value form']],
@@ -59,6 +60,7 @@ describe('mock scenario parser', () => {
       ['chunk-delay: above the 1000 ms ceiling (MOCK_MAX_DELAY_MS)'],
     ],
     ['zero tokens', 'tokens=0', ['tokens: must be an integer from 1 to 4096']],
+    ['an unknown usage behaviour', 'usage=zero', ['usage: must be omit']],
     ['an unknown error', 'error=418', ['error: must be one of 429, 500, 503, timeout, stream-cut']],
     [
       'an error rate above 1',

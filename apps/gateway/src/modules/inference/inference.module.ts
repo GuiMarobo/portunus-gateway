@@ -17,6 +17,7 @@ import { InferencePipeline } from './application/inference-pipeline';
 import { InferenceRunner } from './application/inference-runner';
 import { ProviderStage } from './application/provider.stage';
 import { RouterStage } from './application/router.stage';
+import { StreamChatUseCase } from './application/stream-chat.use-case';
 import { INFERENCE_OBSERVER, type InferenceObserver } from './domain/inference-observer';
 import type { InferenceStage } from './domain/inference-stage';
 import { LoggedInferenceObserver } from './infrastructure/logged-inference-observer';
@@ -70,6 +71,12 @@ export class InferenceModule {
           provide: CompleteChatUseCase,
           useFactory: (runner: InferenceRunner, clock: Clock, random: RandomSource) =>
             new CompleteChatUseCase(runner, clock, random),
+          inject: [InferenceRunner, CLOCK, RANDOM_SOURCE],
+        },
+        {
+          provide: StreamChatUseCase,
+          useFactory: (runner: InferenceRunner, clock: Clock, random: RandomSource) =>
+            new StreamChatUseCase(runner, clock, random),
           inject: [InferenceRunner, CLOCK, RANDOM_SOURCE],
         },
         {

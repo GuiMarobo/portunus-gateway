@@ -52,4 +52,10 @@ function closeConnectionsAfterResponseWhileClosing(app: NestFastifyApplication):
     }
     done(null, payload);
   });
+  fastify.addHook('onResponse', (_request, _reply, done) => {
+    if (closing) {
+      fastify.server.closeIdleConnections();
+    }
+    done();
+  });
 }

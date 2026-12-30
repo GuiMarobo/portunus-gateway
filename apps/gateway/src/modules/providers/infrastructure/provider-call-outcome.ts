@@ -4,6 +4,7 @@ import {
   FINISH_REASONS,
   type ProviderCompletion,
   type ProviderEmbeddings,
+  type ProviderTokenUsage,
 } from '../domain/llm-provider';
 import { ProviderNetworkError } from '../domain/provider-network.error';
 import { ProviderInvalidResponseError } from '../domain/provider-invalid-response.error';
@@ -28,18 +29,25 @@ const errorBodySchema = z.object({ error: z.object({ code: z.string() }) });
 
 const tokenCount = z.number().int().nonnegative();
 
+export const finishReasonSchema = z.enum(FINISH_REASONS);
+
+export const tokenUsageSchema = z.object({
+  prompt_tokens: tokenCount,
+  completion_tokens: tokenCount,
+});
+
 const chatCompletionSchema = z.object({
   model: z.string(),
   choices: z.tuple(
     [
       z.object({
         message: z.object({ content: z.string() }),
-        finish_reason: z.enum(FINISH_REASONS),
+        finish_reason: finishReasonSchema,
       }),
     ],
     z.unknown(),
   ),
-  usage: z.object({ prompt_tokens: tokenCount, completion_tokens: tokenCount }),
+  usage: tokenUsageSchema,
 });
 
 const embeddingListSchema = z.object({
@@ -79,17 +87,21 @@ function successfulResponseOf(outcome: ProviderCallOutcome): ProviderResponse {
   }
 }
 
-function errorCodeOf(body: string): string | undefined {
+export function errorCodeOf(body: string): string | undefined {
   const parsed = errorBodySchema.safeParse(parseJson(body));
   return parsed.success ? parsed.data.error.code : undefined;
 }
 
-function parseJson(text: string): unknown {
+export function parseJson(text: string): unknown {
   try {
     return JSON.parse(text);
   } catch {
     return undefined;
   }
+}
+
+export function tokenUsageFrom(usage: z.infer<typeof tokenUsageSchema>): ProviderTokenUsage {
+  return { promptTokens: usage.prompt_tokens, completionTokens: usage.completion_tokens };
 }
 
 function completionFromResponse(response: ProviderResponse): ProviderCompletion {
@@ -103,10 +115,7 @@ function completionFromResponse(response: ProviderResponse): ProviderCompletion 
     content: choice.message.content,
     finishReason: choice.finish_reason,
     model: completion.model,
-    usage: {
-      promptTokens: completion.usage.prompt_tokens,
-      completionTokens: completion.usage.completion_tokens,
-    },
+    usage: tokenUsageFrom(completion.usage),
     providerRequestId: response.providerRequestId,
   };
 }

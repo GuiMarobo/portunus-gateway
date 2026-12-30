@@ -5,6 +5,7 @@ import { Money } from '../../pricing/domain/money';
 import type { PriceCatalog } from '../../pricing/domain/price-catalog';
 import type {
   LlmProvider,
+  ProviderChatStream,
   ProviderCompletion,
   ProviderEmbeddings,
 } from '../../providers/domain/llm-provider';
@@ -61,6 +62,10 @@ class FakeProvider implements LlmProvider {
     return Promise.reject(new Error('an embeddings request reached the chat method'));
   }
 
+  chatStream(): Promise<ProviderChatStream> {
+    return Promise.reject(new Error('an embeddings request reached the stream method'));
+  }
+
   embed(request: EmbeddingsRequest): Promise<ProviderEmbeddings> {
     this.received.push(request);
     return this.outcome();
@@ -91,11 +96,23 @@ class RecordingObserver implements InferenceObserver {
     this.providerFailures.push(failure);
   }
 
+  streamFailed(): void {
+    throw new Error('embeddings do not report stream failures');
+  }
+
+  cancelled(): void {
+    return;
+  }
+
   priceMissing(): void {
     return;
   }
 
   priceLookupFailed(): void {
+    return;
+  }
+
+  streamUsageMissing(): void {
     return;
   }
 }
@@ -185,6 +202,7 @@ describe('CreateEmbeddingsUseCase', () => {
 
     expect(observer.completions).toEqual([
       {
+        stream: false,
         operation: 'embeddings',
         alias: 'vetores',
         provider: 'openai',

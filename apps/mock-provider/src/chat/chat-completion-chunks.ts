@@ -7,11 +7,12 @@ const CHOICE_INDEX = 0;
 
 export interface ChunkOptions {
   readonly includeUsage: boolean;
+  readonly omitsUsageChunk: boolean;
 }
 
 export function chatCompletionChunks(
   completion: ChatCompletion,
-  { includeUsage }: ChunkOptions,
+  { includeUsage, omitsUsageChunk }: ChunkOptions,
 ): object[] {
   const [choice] = completion.choices;
   const envelope = {
@@ -32,6 +33,8 @@ export function chatCompletionChunks(
       withDelta({ content: position === 0 ? word : `${WORD_SEPARATOR}${word}` }, null),
     ),
     withDelta({}, choice.finish_reason),
-    ...(includeUsage ? [{ ...envelope, choices: [], usage: completion.usage }] : []),
+    ...(includeUsage && !omitsUsageChunk
+      ? [{ ...envelope, choices: [], usage: completion.usage }]
+      : []),
   ];
 }

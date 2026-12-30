@@ -2,7 +2,7 @@
 
 Gateway compatível com a API da OpenAI que fica entre as aplicações e os provedores de LLM, concentrando num único ponto o controle de custo, cache, limites, resiliência, observabilidade e avaliação de qualidade. É um projeto de aprendizado: o objetivo é construir, passo a passo e com cada decisão registrada, o tipo de sistema que um dev pleno encontra em produção. O porquê está em [CONTEXT.md](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/CONTEXT.md), o como em [ARQUITETURA.md](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/ARQUITETURA.md) e o andamento em [ROADMAP.md](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/ROADMAP.md), todos no repo [portunus-gateway-setup](https://github.com/GuiMarobo/portunus-gateway-setup), que guarda a documentação de apoio, as specs e as instruções do agente.
 
-> **Estado atual (E4 concluído):** monorepo, ferramental de qualidade, CI, o **provedor mock** ([apps/mock-provider](./apps/mock-provider/README.md)), que imita a API da OpenAI com respostas determinísticas e falhas sob demanda, e um gateway com **tenants, chaves de API e autenticação** (E2), **`POST /v1/chat/completions`** (E3) e, desde o E4, **aliases, preços e custo**: o app pede `model: "rapido"` ou `"inteligente"`, o gateway resolve o alias para um provedor e um modelo cadastrados pela API de admin, responde com o modelo real no corpo e com `x-gateway-provider` e `x-gateway-cost-usd` nos headers, calculando o custo com o preço vigente no instante da chamada. Também atende **`POST /v1/embeddings`** pela mesma esteira, e `GET /v1/models` lista os aliases. Os provedores são o mock e, opcionalmente, a OpenAI de verdade (nunca em teste); streaming chega no E5.
+> **Estado atual (E5 concluído):** monorepo, ferramental de qualidade, CI, o **provedor mock** ([apps/mock-provider](./apps/mock-provider/README.md)), que imita a API da OpenAI com respostas determinísticas e falhas sob demanda, e um gateway com **tenants, chaves de API e autenticação** (E2), **`POST /v1/chat/completions`** (E3) e, desde o E4, **aliases, preços e custo**: o app pede `model: "rapido"` ou `"inteligente"`, o gateway resolve o alias para um provedor e um modelo cadastrados pela API de admin, responde com o modelo real no corpo e com `x-gateway-provider` e `x-gateway-cost-usd` nos headers, calculando o custo com o preço vigente no instante da chamada. Também atende **`POST /v1/embeddings`** pela mesma esteira, e `GET /v1/models` lista os aliases. Desde o E5, o chat também responde em **streaming (SSE)** como a OpenAI, com `include_usage`, custo calculado no fim (no log), erro limpo quando o provedor falha no meio e cancelamento da chamada ao provedor quando o cliente desiste. Os provedores são o mock e, opcionalmente, a OpenAI de verdade (nunca em teste).
 
 ## Pré-requisitos
 
@@ -79,14 +79,15 @@ O gateway lê `apps/gateway/.env` (modelo em [apps/gateway/.env.example](./apps/
 
 Variáveis dos provedores (entraram no E3; no E4 cada provedor ganhou a sua URL e a sua chave). Cada provedor é opcional, mas o gateway não sobe sem nenhum configurado; uma variável opcional vazia (`OPENAI_API_KEY=`) conta como ausente:
 
-| Variável                 | Padrão                      | Para que serve                                                                                                                                                                                                                                                                                                                                 |
-| ------------------------ | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `MOCK_PROVIDER_BASE_URL` | opcional, junto com a chave | Raiz `/v1` do provedor `mock`, `http://` ou `https://`, sem barra final. O mock local é `http://localhost:3001/v1`; um cenário fixo do mock vai no caminho (`http://localhost:3001/scenarios/error=500/v1`)                                                                                                                                    |
-| `MOCK_PROVIDER_API_KEY`  | opcional, junto com a URL   | Chave enviada ao mock em `Authorization: Bearer`, sem espaços. Nunca é ecoada no erro de configuração e é redigida no log. O mock aceita qualquer valor                                                                                                                                                                                        |
-| `OPENAI_API_KEY`         | opcional                    | Chave da OpenAI; sem ela, o provedor `openai` não fica configurado nesta instância. Nunca é ecoada no erro de configuração e é redigida no log. Nenhum teste nem a carga a usam                                                                                                                                                                |
-| `OPENAI_BASE_URL`        | `https://api.openai.com/v1` | Raiz `/v1` da OpenAI, só usada quando há `OPENAI_API_KEY`. Os testes a apontam para o mock                                                                                                                                                                                                                                                     |
-| `PROVIDER_TIMEOUT_MS`    | `30000` (100 a 300000)      | Tempo máximo de uma chamada ao provedor, da conexão ao fim do corpo ([ADR 015](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/015-limites-e-erros-do-provedor.md))                                                                                                                                                     |
-| `CHAT_BODY_LIMIT_BYTES`  | `1048576` (1024 a 16777216) | Maior corpo de requisição aceito, em bytes (não em caracteres: acento e emoji ocupam mais de 1 byte em UTF-8). Vale para o servidor inteiro; acima dele a resposta é `413` no formato da OpenAI, antes do parse do JSON ([ADR 015](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/015-limites-e-erros-do-provedor.md)) |
+| Variável                          | Padrão                      | Para que serve                                                                                                                                                                                                                                                                                                                                 |
+| --------------------------------- | --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MOCK_PROVIDER_BASE_URL`          | opcional, junto com a chave | Raiz `/v1` do provedor `mock`, `http://` ou `https://`, sem barra final. O mock local é `http://localhost:3001/v1`; um cenário fixo do mock vai no caminho (`http://localhost:3001/scenarios/error=500/v1`)                                                                                                                                    |
+| `MOCK_PROVIDER_API_KEY`           | opcional, junto com a URL   | Chave enviada ao mock em `Authorization: Bearer`, sem espaços. Nunca é ecoada no erro de configuração e é redigida no log. O mock aceita qualquer valor                                                                                                                                                                                        |
+| `OPENAI_API_KEY`                  | opcional                    | Chave da OpenAI; sem ela, o provedor `openai` não fica configurado nesta instância. Nunca é ecoada no erro de configuração e é redigida no log. Nenhum teste nem a carga a usam                                                                                                                                                                |
+| `OPENAI_BASE_URL`                 | `https://api.openai.com/v1` | Raiz `/v1` da OpenAI, só usada quando há `OPENAI_API_KEY`. Os testes a apontam para o mock                                                                                                                                                                                                                                                     |
+| `PROVIDER_TIMEOUT_MS`             | `30000` (100 a 300000)      | Tempo máximo de uma chamada ao provedor, da conexão ao fim do corpo; no stream, até o primeiro evento ([ADR 015](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/015-limites-e-erros-do-provedor.md))                                                                                                                   |
+| `PROVIDER_STREAM_IDLE_TIMEOUT_MS` | `30000` (100 a 300000)      | No stream, intervalo máximo entre dois eventos SSE do provedor; estourou → evento de erro `provider_timeout` e a conexão com o provedor é fechada ([ADR 015](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/015-limites-e-erros-do-provedor.md))                                                                       |
+| `CHAT_BODY_LIMIT_BYTES`           | `1048576` (1024 a 16777216) | Maior corpo de requisição aceito, em bytes (não em caracteres: acento e emoji ocupam mais de 1 byte em UTF-8). Vale para o servidor inteiro; acima dele a resposta é `413` no formato da OpenAI, antes do parse do JSON ([ADR 015](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/015-limites-e-erros-do-provedor.md)) |
 
 O limite de corpo é checado pelo Fastify ao ler o corpo, antes do guard de autenticação do Nest. Por isso um corpo grande demais recebe `413` mesmo sem chave (e não `401`): um anônimo consegue fazer o gateway ler até `CHAT_BODY_LIMIT_BYTES` antes de ser recusado. Com `content-length` acima do limite, a recusa é imediata, sem ler o corpo; sem `content-length` (_chunked_), o Fastify conta os bytes e corta ao passar do limite.
 
@@ -125,11 +126,15 @@ response.headers.get('x-gateway-provider'); // "mock"
 response.headers.get('x-gateway-cost-usd'); // "0.000013", só quando o modelo tem preço vigente
 ```
 
-- **Campos aceitos:** `model`, `messages` (cada item com `role` `system`, `developer`, `user` ou `assistant`, `content` texto e `name` opcional), `stream` (só `false`), `temperature` (0 a 2), `top_p` (0 a 1), `max_tokens` (inteiro positivo), `stop` (texto ou lista de 1 a 4), `presence_penalty` e `frequency_penalty` (-2 a 2) e `user`; `max_completion_tokens` é sinônimo de `max_tokens` (os dois juntos → `400` em `max_tokens`), e um opcional `null` vale como ausente. O `model` precisa ser um **alias** cadastrado (ver "Aliases, preços e custo"); o corpo da resposta traz em `model` o modelo real que atendeu. O `id` (`chatcmpl-…`) e o `created` são gerados pelo gateway.
+- **Campos aceitos:** `model`, `messages` (cada item com `role` `system`, `developer`, `user` ou `assistant`, `content` texto e `name` opcional), `stream` (`true` responde em SSE, ver "Streaming"), `stream_options` (só com `stream: true`; aceita apenas `include_usage`), `temperature` (0 a 2), `top_p` (0 a 1), `max_tokens` (inteiro positivo), `stop` (texto ou lista de 1 a 4), `presence_penalty` e `frequency_penalty` (-2 a 2) e `user`; `max_completion_tokens` é sinônimo de `max_tokens` (os dois juntos → `400` em `max_tokens`), e um opcional `null` vale como ausente. O `model` precisa ser um **alias** cadastrado (ver "Aliases, preços e custo"); o corpo da resposta traz em `model` o modelo real que atendeu. O `id` (`chatcmpl-…`) e o `created` são gerados pelo gateway.
 - **Alias desconhecido:** `404` `invalid_request_error` com `code: "model_not_found"` e `param: "model"` (o SDK lança `NotFoundError`). Um nome real de modelo, como `gpt-4o-mini`, só funciona se existir um alias com esse nome.
-- **Contrato fechado:** um campo fora da lista recebe `400` com `code: "unknown_parameter"` e `param` com o nome do campo (`tools`, `n`, `temprature`); `stream: true` recebe `400` com `code: "unsupported_parameter"` até o E5. Um campo inválido recebe `400` com `param` no caminho dele (`messages.0.content`, `temperature`). A chamada sem chave recebe `401` antes de qualquer validação do corpo.
+- **Contrato fechado:** um campo fora da lista recebe `400` com `code: "unknown_parameter"` e `param` com o nome do campo (`tools`, `n`, `temprature`). Um campo inválido recebe `400` com `param` no caminho dele (`messages.0.content`, `temperature`). A chamada sem chave recebe `401` antes de qualquer validação do corpo.
+- **Streaming:** com `stream: true`, a resposta é SSE no formato da OpenAI (`chat.completion.chunk`, terminada por `data: [DONE]`), com o mesmo `id`, `created` e `model` real em todos os chunks. Os headers trazem `x-request-id` e `x-gateway-provider`, mas não `x-gateway-cost-usd`: o custo só é conhecido no fim, quando os headers já saíram. Uma falha antes do primeiro pedaço responde em JSON, com o mesmo status do modo síncrono. Uma falha do provedor depois do primeiro pedaço encerra o stream com um evento `data: {"error": {...}}` (`type` `api_error`, `code` `provider_error` ou `provider_timeout`, a mesma mensagem genérica do modo síncrono), sem `[DONE]`; o SDK oficial lança `APIError` durante a iteração.
+- **`include_usage`:** com `stream_options: { include_usage: true }`, os chunks com escolha trazem `usage: null` e, antes do `[DONE]`, sai um chunk com `choices: []` e o `usage` (`prompt_tokens`, `completion_tokens`, `total_tokens`), como na OpenAI; sem ele, nenhum chunk traz `usage`. O gateway pede `usage` ao provedor de qualquer jeito, para calcular o custo. `stream_options` sem `stream: true` recebe `400` `invalid_value` com `param: "stream_options"`. **Atenção:** quando o provedor não envia `usage` mesmo com `include_usage: true`, o gateway omite o chunk de usage e emite um `warn` `stream usage missing` — comportamento intencional e diferente da OpenAI real, que sempre inclui o chunk.
+- **Timeouts do stream:** `PROVIDER_TIMEOUT_MS` vale até o primeiro evento do provedor (estourou → `504` em JSON), e `PROVIDER_STREAM_IDLE_TIMEOUT_MS` entre dois eventos (estourou → evento de erro `provider_timeout`). Não há teto de tempo total.
+- **Cancelamento:** se o cliente desconecta antes do fim (no stream, no chat síncrono e em embeddings), a chamada ao provedor é abortada e o log registra `info` `inference cancelled`, sem `error`. O gateway só lê o próximo pedaço do provedor depois que o cliente aceitou o anterior (backpressure), então um cliente lento não acumula memória no gateway; o header `x-accel-buffering: no` evita que um nginx na frente junte os pedaços. Num desligamento (`SIGTERM`), um stream que passa de `SHUTDOWN_TIMEOUT_MS` é cortado sem evento de erro. **Deploy com proxy:** proxies que fazem gzip devem excluir `text/event-stream` da compressão (ex.: `gzip_types` no Nginx), porque `x-accel-buffering: no` evita o buffer do proxy mas não a compressão — gzip agrupa os eventos SSE em blocos maiores antes de entregar, quebrando a entrega em tempo real.
 - **Falhas do provedor** ([ADR 015](https://github.com/GuiMarobo/portunus-gateway-setup/blob/main/docs/adr/015-limites-e-erros-do-provedor.md)): timeout → `504` `provider_timeout`; erro de rede, qualquer status `>= 400` do provedor ou resposta fora do formato → `502` `provider_error`. A mensagem é sempre genérica, o corpo do provedor nunca chega ao cliente, e o gateway não faz retry (o SDK faz, por padrão, 2 retries em `5xx`).
-- **Logs:** uma linha `inference completed` por chamada (`request_id`, `tenant_id`, `operation`, `alias`, `provider`, `model` real, `cost_micro_usd` ou `null`, `status`, `duration_ms`, tokens e `provider_request_id`, o id que o provedor deu à chamada) e uma `warn` `provider call failed` por falha do provedor (`failure_kind`, `provider_status`, `provider_error_code`). Nenhum log contém o prompt nem a resposta.
+- **Logs:** uma linha `inference completed` por chamada (`request_id`, `tenant_id`, `operation`, `alias`, `provider`, `model` real, `cost_micro_usd` ou `null`, `status`, `duration_ms`, tokens e `provider_request_id`, o id que o provedor deu à chamada) uma `warn` `provider call failed` por falha do provedor (`failure_kind`, `provider_status`, `provider_error_code`) e, no stream, uma `error` `inference stream failed` quando o provedor falha depois do primeiro pedaço (`failure_kind`, `duration_ms`, `delivered_chunks` e `provider_request_id`), no lugar da `inference completed`. No stream, a `inference completed` sai no fim, com `stream: true` e `time_to_first_token_ms`; se o provedor não mandou `usage`, ela traz tokens e custo `null`, depois de um `warn` `stream usage missing`. Um cancelamento gera `info` `inference cancelled` (`operation`, `alias`, `duration_ms` e, no stream, `delivered_chunks`). Nenhum log contém o prompt nem a resposta.
 
 ```bash
 curl -s localhost:3000/v1/chat/completions -H 'authorization: Bearer <key>' -H 'content-type: application/json' \
@@ -139,6 +144,21 @@ curl -s localhost:3000/v1/chat/completions -H 'authorization: Bearer <key>' -H '
 curl -s localhost:3000/v1/chat/completions -H 'authorization: Bearer <key>' -H 'content-type: application/json' \
   -d '{"model":"rapido","messages":[{"role":"user","content":"Olá!"}],"tools":[]}'
 # {"error":{"message":"Unrecognized request argument supplied: tools","type":"invalid_request_error","param":"tools","code":"unknown_parameter"}}
+
+curl -N localhost:3000/v1/chat/completions -H 'authorization: Bearer <key>' -H 'content-type: application/json' \
+  -d '{"model":"rapido","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"Olá!"}]}'
+# data: {"id":"chatcmpl-…","object":"chat.completion.chunk",…,"choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}],"usage":null}
+# data: {…"choices":[{"index":0,"delta":{"content":"…"},"finish_reason":null}],"usage":null}
+# data: {…"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}
+# data: {…"choices":[],"usage":{"prompt_tokens":…,"completion_tokens":…,"total_tokens":…}}
+# data: [DONE]
+```
+
+```ts
+const stream = await client.chat.completions.create({ model: 'rapido', messages, stream: true });
+for await (const chunk of stream) {
+  process.stdout.write(chunk.choices[0]?.delta.content ?? '');
+}
 ```
 
 Para ver o `502`, suba o gateway com `MOCK_PROVIDER_BASE_URL=http://localhost:3001/scenarios/error=500/v1`; para o `504`, com `.../scenarios/error=timeout/v1` e um `PROVIDER_TIMEOUT_MS` baixo.
@@ -173,14 +193,28 @@ Mesma chave, mesmo `baseURL` e mesma esteira do chat, com os mesmos headers ([AD
 const { data } = await client.embeddings.create({ model: 'vetores', input: ['um texto', 'outro'] });
 ```
 
-## Demo de pronto: tenant, chave, aliases, custo e revogação
+## Demo de pronto: tenant, chave, aliases, custo, streaming e revogação
 
 Com o Compose `core` de pé, as migrations aplicadas e o gateway rodando (`pnpm dev`) com `MOCK_PROVIDER_BASE_URL` apontando para o mock:
 
 ```bash
 pnpm --filter @portunus/gateway demo                          # http://localhost:3000
-pnpm --filter @portunus/gateway demo http://localhost:3100    # outra URL base
+pnpm --filter @portunus/gateway demo http://localhost:3200    # outra URL base
 ```
+
+A parte de streaming tem duas metades. A segunda precisa de uma **segunda instância do gateway**, em outra porta, apontada para um cenário lento com corte (o gateway não repassa headers do cliente ao provedor, então o cenário vai na URL do provedor). As duas instâncias usam o mesmo Postgres e o mesmo Redis. Para a demo conferir o custo e os desfechos no log, redirecione o stdout de cada gateway para um arquivo e passe os caminhos:
+
+```bash
+pnpm build
+cd apps/gateway
+node dist/main.js > /tmp/gateway.log &                                    # PORT=3000, MOCK_PROVIDER_BASE_URL=http://localhost:3001/v1
+PORT=3100 MOCK_PROVIDER_BASE_URL='http://localhost:3001/scenarios/chunk-delay=300;error=stream-cut;cut-after=6/v1' \
+  node dist/main.js > /tmp/slow-gateway.log &
+GATEWAY_LOG_FILE=/tmp/gateway.log SLOW_GATEWAY_LOG_FILE=/tmp/slow-gateway.log \
+  pnpm demo http://localhost:3000 http://localhost:3100
+```
+
+Sem o segundo argumento, a segunda metade sai como `SKIP`; sem as variáveis de log, só os passos que leem o log saem como `SKIP`. O log do mock é lido com `docker compose logs` (pelo `scripts/compose.mjs`), então o mock precisa estar no Compose.
 
 O script usa o `ADMIN_API_KEY` de `apps/gateway/.env` (ou do ambiente) e faz, nesta ordem, cada passo com o SDK oficial da OpenAI configurado só com `baseURL` e `apiKey`:
 
@@ -192,9 +226,11 @@ O script usa o `ADMIN_API_KEY` de `apps/gateway/.env` (ou do ambiente) e faz, ne
 6. chama `client.embeddings.create(...)` com `vetores`;
 7. chama com `model: "gpt-4o-mini"` (não é alias) e imprime o `NotFoundError` (`404`, `model_not_found`), e com `temperature: 5` e imprime o `BadRequestError` (`400`, `param: "temperature"`);
 8. se houver `OPENAI_API_KEY` no ambiente da demo e no do gateway, cria o alias `openai-mini` e chama a OpenAI de verdade (opcional e manual; sem a chave, o passo sai como `SKIP`);
-9. revoga a chave e repete `models.list()`, que agora recebe `AuthenticationError` (`401`, `invalid_api_key`).
+9. faz dois streams com `inteligente`, sem e com `include_usage`: confere que todos os chunks têm o mesmo `id`, `created` e `model` real, `role` no primeiro e um `finish_reason`, os headers (`text/event-stream`, `x-gateway-provider`, sem `x-gateway-cost-usd`), que sem `include_usage` nenhum chunk traz `usage` e o texto juntado é igual ao do modo síncrono, e que com `include_usage` o último chunk tem `choices: []` e o `usage`; depois confere no log (`GATEWAY_LOG_FILE`) a `inference completed` de cada stream, com `stream: true` e o custo em micro-USD igual ao calculado à mão;
+10. pela segunda instância: um stream cortado pelo provedor no meio (deltas e depois `APIError` `provider_error`, sem `[DONE]`) e um stream abortado com `AbortController` depois de dois deltas; confere no log do mock a linha `client closed the connection before the response finished` daquele `x-request-id` e, no log da segunda instância (`SLOW_GATEWAY_LOG_FILE`), a `error` `inference stream failed` do corte e a `info` `inference cancelled` do abort;
+11. revoga a chave e repete `models.list()`, que agora recebe `AuthenticationError` (`401`, `invalid_api_key`).
 
-Cada passo imprime `PASS` ou `FAIL`, e o processo sai com código `1` no primeiro passo que falhar. A chave completa nunca é impressa, só o prefixo visível. Cada execução cria um tenant novo, porque ainda não existe rota para apagar tenants.
+Cada passo imprime `PASS`, `SKIP` ou `FAIL`, e o processo sai com código `1` no primeiro passo que falhar. A chave completa nunca é impressa, só o prefixo visível. Cada execução cria um tenant novo, porque ainda não existe rota para apagar tenants.
 
 O mesmo fluxo com `curl`:
 

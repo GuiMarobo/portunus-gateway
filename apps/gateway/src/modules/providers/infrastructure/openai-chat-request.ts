@@ -12,6 +12,19 @@ export interface OpenAiChatRequest {
   readonly user: string | undefined;
 }
 
+export interface OpenAiChatStreamRequest extends OpenAiChatRequest {
+  readonly stream: true;
+  readonly stream_options: { readonly include_usage: true };
+}
+
+export function toOpenAiChatStreamRequest(request: ChatRequest): OpenAiChatStreamRequest {
+  return {
+    ...toOpenAiChatRequest(request),
+    stream: true,
+    stream_options: { include_usage: true },
+  };
+}
+
 export function toOpenAiChatRequest(request: ChatRequest): OpenAiChatRequest {
   return {
     model: request.model,

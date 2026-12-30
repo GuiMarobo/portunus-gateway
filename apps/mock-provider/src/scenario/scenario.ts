@@ -17,11 +17,13 @@ const DELAY_PATTERN = /^(?<min>\d+)(?:-(?<max>\d+))?$/;
 const DECIMAL_INTEGER = /^\d+$/;
 const DECIMAL_NUMBER = /^\d+(?:\.\d+)?$/;
 const FAILURE_KINDS = ['429', '500', '503', 'timeout', 'stream-cut'] as const;
+const USAGE_BEHAVIOURS = ['omit'] as const;
 const SCENARIO_KEYS = [
   'latency',
   'ttfb',
   'chunk-delay',
   'tokens',
+  'usage',
   'error',
   'error-rate',
   'retry-after',
@@ -33,6 +35,8 @@ const DELAY_FORMAT_MESSAGE = 'must be N or MIN-MAX milliseconds';
 const INVERTED_RANGE_MESSAGE = 'range is inverted (MIN above MAX)';
 
 export type FailureKind = (typeof FAILURE_KINDS)[number];
+
+export type UsageBehaviour = (typeof USAGE_BEHAVIOURS)[number];
 
 export interface DelayRange {
   readonly min: number;
@@ -53,6 +57,7 @@ export interface Scenario {
   readonly ttfb?: DelayRange | undefined;
   readonly chunkDelayMs?: number | undefined;
   readonly tokens?: number | undefined;
+  readonly usage?: UsageBehaviour | undefined;
   readonly failure?: Failure | undefined;
   readonly seed?: number | undefined;
 }
@@ -161,6 +166,9 @@ function scenarioInputSchema({ maxDelayMs }: ScenarioLimits) {
       ttfb: delayRange(maxDelayMs).optional(),
       'chunk-delay': delayMilliseconds(maxDelayMs).optional(),
       tokens: boundedInteger(MIN_TOKENS, MAX_COMPLETION_TOKENS).optional(),
+      usage: z
+        .enum(USAGE_BEHAVIOURS, { error: `must be ${USAGE_BEHAVIOURS.join(', ')}` })
+        .optional(),
       error: z
         .enum(FAILURE_KINDS, { error: `must be one of ${FAILURE_KINDS.join(', ')}` })
         .optional(),
@@ -215,6 +223,7 @@ function toScenario(input: ScenarioInput): Scenario {
     ttfb: input.ttfb,
     chunkDelayMs: input['chunk-delay'],
     tokens: input.tokens,
+    usage: input.usage,
     failure: toFailure(input),
     seed: input.seed,
   };
