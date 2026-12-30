@@ -1,7 +1,6 @@
 const MAX_EVENT_BYTES = 1024 * 1024;
 const DEFAULT_EVENT = 'message';
 const LINE_ENDS = /\r\n|\r|\n/g;
-const FIELD_SEPARATOR = /: ?/;
 
 export interface ServerSentEvent {
   readonly event: string;
@@ -102,11 +101,13 @@ class PendingEvent {
 }
 
 function fieldOf(line: string): { readonly name: string; readonly value: string } {
-  const separator = FIELD_SEPARATOR.exec(line);
-  return separator === null
-    ? { name: line, value: '' }
-    : {
-        name: line.slice(0, separator.index),
-        value: line.slice(separator.index + separator[0].length),
-      };
+  const colonSpaceIndex = line.indexOf(': ');
+  if (colonSpaceIndex !== -1) {
+    return { name: line.slice(0, colonSpaceIndex), value: line.slice(colonSpaceIndex + 2) };
+  }
+  const colonIndex = line.indexOf(':');
+  if (colonIndex !== -1) {
+    return { name: line.slice(0, colonIndex), value: line.slice(colonIndex + 1) };
+  }
+  return { name: line, value: '' };
 }

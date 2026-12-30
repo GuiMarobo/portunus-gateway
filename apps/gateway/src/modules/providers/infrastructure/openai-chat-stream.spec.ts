@@ -78,4 +78,14 @@ describe('provider stream deadline', () => {
     expect(vi.getTimerCount()).toBe(0);
     expect(deadline.expired).toBe(false);
   });
+
+  it('fires and leaves no timer pending when idle time elapses without a new event', async () => {
+    const caller = new AbortController();
+    const { deadline } = await openedStream(caller.signal);
+
+    await vi.advanceTimersByTimeAsync(TIMEOUTS.idleMs);
+
+    expect(vi.getTimerCount()).toBe(0);
+    expect(deadline.expired).toBe(true);
+  });
 });

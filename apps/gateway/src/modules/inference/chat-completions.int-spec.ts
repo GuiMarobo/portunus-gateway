@@ -37,7 +37,13 @@ const INFO_LEVEL = 30;
 const WARN_LEVEL = 40;
 const ERROR_LEVEL = 50;
 const MOCK_REQUEST_ID = /^req_/;
-const FINISHED_REQUEST_MESSAGES = ['"msg":"request completed"', '"msg":"request errored"'];
+const FINISHED_REQUEST_MESSAGES = [
+  '"msg":"inference completed"',
+  '"msg":"inference stream failed"',
+  '"msg":"inference cancelled"',
+  '"msg":"request completed"',
+  '"msg":"request errored"',
+];
 const SHORT_PROVIDER_TIMEOUT_MS = '200';
 const SLOW_SCENARIO = 'latency=20000';
 const SLOW_FIRST_CHUNK_SCENARIO = 'ttfb=20000';

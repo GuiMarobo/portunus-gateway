@@ -310,6 +310,13 @@ describe('OpenAiAdapter', () => {
   });
 
   describe('chat stream', () => {
+    it('resolves with the model and provider request id before any event is consumed', async () => {
+      const stream = await adapter(mockProviderBaseUrl()).chatStream(MINIMAL_REQUEST, callContext());
+
+      expect(stream.model).toBe('gpt-4o-mini');
+      expect(stream.providerRequestId).toMatch(PROVIDER_REQUEST_ID);
+    });
+
     it('delivers the mock answer in deltas, then the finish reason and the usage', async () => {
       const provider = adapter(mockProviderBaseUrl());
       const completion = await provider.chat(MINIMAL_REQUEST, callContext());
@@ -496,6 +503,7 @@ describe('OpenAiAdapter', () => {
       ['the body ends without [DONE]', ''],
       ['a chunk is invalid', sseEvent({ content: GENERATED_TEXT })],
       ['an event is above the size ceiling', `data: ${GENERATED_TEXT.repeat(100_000)}\n\n`],
+      ['[DONE] arrives before any chunk with finish_reason', 'data: [DONE]\n\n'],
     ])('fails as an invalid response, without content, when %s', async (_case, ending) => {
       const provider = await startTestProvider((response) => {
         response.writeHead(200, EVENT_STREAM_HEADERS);
